@@ -25,7 +25,7 @@ where GPUI Fast added its own line next to ours; nothing else was reworked.
 | Text and other non-file drops (#436) | Clean |
 | Whole, late and repeated file drops (#254) | Clean |
 | A second type with a handler drop (#1255) | Clean |
-| Dragging files out of a window (#422) | Two context conflicts in `x11/client.rs`, kept both sides: `ShareX patch` `drag_source` beside GPUI Fast's `fast_dragged_out` field, and the `file_drag_event` filter after GPUI Fast's `observe_stacking` call in `handle_event` |
+| Dragging files out of a window (#422) | Two context conflicts in `x11/client.rs`, kept both sides: `ShareX patch` `drag_source` beside GPUI Fast's `fast_dragged_out` field, and the `file_drag_event` filter after GPUI Fast's `observe_stacking` call in `handle_event`; `0.1.22+sharex.2` also forwards `XinputButtonRelease` in `file_drag_event` to `fast::x11_pointer_exit::released` before consuming it |
 | X11 restore bounds (#803) | Clean |
 | Windows open where asked on X11 (#1438) | Clean |
 

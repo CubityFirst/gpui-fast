@@ -1258,8 +1258,16 @@ impl X11Client {
             }
             Event::XinputButtonPress(_) => return None,
             // Only the left button's release drops; the wheel and the other buttons are the drag's too.
-            Event::XinputButtonRelease(e) if e.detail == 1 => self.with_drag(|d| d.released(e.time)),
-            Event::XinputButtonRelease(_) => return None,
+            // Update GPUI Fast's pointer-exit grab state before consuming the release so a drag
+            // released inside the window (where X11 sends no NotifyUngrab) does not stick grab_window.
+            Event::XinputButtonRelease(e) => {
+                crate::fast::x11_pointer_exit::released(&mut self.0.borrow_mut().fast_dragged_out, e);
+                if e.detail == 1 {
+                    self.with_drag(|d| d.released(e.time))
+                } else {
+                    return None;
+                }
+            }
             Event::ClientMessage(e) if e.window == source_window && e.type_ == atoms.XdndStatus => {
                 let [target, flags, _, _, action] = e.data.as_data32();
                 let action = [
