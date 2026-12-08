@@ -213,12 +213,21 @@ impl XdndIncr {
         if part.is_empty() {
             return XdndIncrStep::Done(std::mem::take(&mut self.data));
         }
-        if self.data.len() + part.len() > XDND_MAX_DATA {
+        if self.data.len().saturating_add(part.len()) > XDND_MAX_DATA {
             self.data = Vec::new();
             return XdndIncrStep::TooLarge;
         }
         self.data.extend_from_slice(part);
         XdndIncrStep::More
+    }
+
+    /// Validates an `INCR` `GetProperty` reply (`bytes_after == 0`, 8-bit or empty) and appends it.
+    fn push_reply(&mut self, format: u8, bytes_after: u32, value: &[u8]) -> XdndIncrStep {
+        if bytes_after != 0 || (format != 8 && !value.is_empty()) {
+            self.data = Vec::new();
+            return XdndIncrStep::TooLarge;
+        }
+        self.push(value)
     }
 }
 
@@ -1057,16 +1066,24 @@ impl X11Client {
         )
         .log_err();
         let step = match part {
-            Some(part) if part.format == 8 || part.value.is_empty() => {
-                state.xdnd_state.incr.as_mut().map(|(_, incr)| incr.push(&part.value)).unwrap_or(XdndIncrStep::TooLarge)
-            }
-            _ => XdndIncrStep::TooLarge,
+            Some(part) => state
+                .xdnd_state
+                .incr
+                .as_mut()
+                .map(|(_, incr)| incr.push_reply(part.format, part.bytes_after, &part.value))
+                .unwrap_or(XdndIncrStep::TooLarge),
+            None => XdndIncrStep::TooLarge,
         };
         let data = match step {
             XdndIncrStep::More => return true,
             XdndIncrStep::Done(data) => Some(data),
             XdndIncrStep::TooLarge => {
                 log::warn!("drag data sent in parts was over 64 MiB or unreadable: it is not read");
+                check_reply(
+                    || "Failed to delete the drag's data",
+                    state.xcb_connection.delete_property(answer.requestor, answer.property),
+                )
+                .log_err();
                 None
             }
         };
@@ -3159,11 +3176,18 @@ fn xdnd_refuse_later(state: &X11ClientState) {
 }
 
 // ShareX patch: #436
+/// Maximum number of `_SHAREX_XDND_DATA_<n>` property atoms interned on the X server so a hostile drag source
+/// cannot exhaust X11 atoms.
+const XDND_MAX_PROPERTIES: usize = 16;
+
+// ShareX patch: #436
 /// A property the answers for drags the handler may take go in, and the request (requestor, target, time) whose
 /// answer it still waits for, if any. One an `INCR` transfer was left in waits for good ([`xdnd_keep_property`]).
 struct XdndProperty {
     atom: u32,
     waiting: Option<(xproto::Window, u32, u32)>,
+    /// When `waiting` started for a regular request (`None` when free or kept for an `INCR` transfer).
+    since: Option<Instant>,
 }
 
 thread_local! {
@@ -3172,18 +3196,35 @@ thread_local! {
 }
 
 // ShareX patch: #436
+/// Expires regular `waiting` entries older than [`XDND_DROP_TIMEOUT`] and returns the first free property atom.
+fn xdnd_select_property(properties: &mut [XdndProperty], now: Instant) -> Option<u32> {
+    for p in properties.iter_mut() {
+        if p.since.is_some_and(|t| now.saturating_duration_since(t) >= XDND_DROP_TIMEOUT) {
+            p.waiting = None;
+            p.since = None;
+        }
+    }
+    properties.iter().find(|p| p.waiting.is_none()).map(|p| p.atom)
+}
+
+// ShareX patch: #436
 /// A property for a new request for a drag the handler may take that no earlier request still waits on, so a late
 /// answer for an earlier drag can't land where a newer request reads. A new one (`_SHAREX_XDND_DATA_<n>`) is made
-/// only when every one made so far waits, which takes a source that never answered. `XDND_DATA` if it can't be made.
+/// only when every one made so far waits (up to [`XDND_MAX_PROPERTIES`]), which takes a source that never answered.
+/// `XDND_DATA` if capped or if it can't be made.
 fn xdnd_free_property(xcb_connection: &XCBConnection, atoms: &XcbAtoms) -> u32 {
+    let now = Instant::now();
     XDND_PROPERTIES.with_borrow_mut(|properties| {
-        if let Some(free) = properties.iter().find(|p| p.waiting.is_none()) {
-            return free.atom;
+        if let Some(atom) = xdnd_select_property(properties, now) {
+            return atom;
+        }
+        if properties.len() >= XDND_MAX_PROPERTIES {
+            return atoms.XDND_DATA;
         }
         let name = format!("_SHAREX_XDND_DATA_{}", properties.len());
         match get_reply(|| "Failed to intern a drag data property", xcb_connection.intern_atom(false, name.as_bytes())).log_err() {
             Some(reply) => {
-                properties.push(XdndProperty { atom: reply.atom, waiting: None });
+                properties.push(XdndProperty { atom: reply.atom, waiting: None, since: None });
                 reply.atom
             }
             None => atoms.XDND_DATA,
@@ -3194,9 +3235,11 @@ fn xdnd_free_property(xcb_connection: &XCBConnection, atoms: &XcbAtoms) -> u32 {
 // ShareX patch: #436
 /// Marks `property` as waiting for the answer to the request (`requestor`, `target`, `time`) just made.
 fn xdnd_reserve_property(property: u32, request: (xproto::Window, u32, u32)) {
+    let since = (request.1 != x11rb::NONE).then(Instant::now);
     XDND_PROPERTIES.with_borrow_mut(|properties| {
         if let Some(p) = properties.iter_mut().find(|p| p.atom == property) {
             p.waiting = Some(request);
+            p.since = since;
         }
     })
 }
@@ -3212,6 +3255,7 @@ fn xdnd_handler_answer(event: &xproto::SelectionNotifyEvent) -> bool {
             .find(|p| p.waiting == Some(request) && (event.property == x11rb::NONE || event.property == p.atom))
         {
             p.waiting = None;
+            p.since = None;
             return true;
         }
         event.property != x11rb::NONE && properties.iter().any(|p| p.atom == event.property)
@@ -3231,6 +3275,7 @@ fn xdnd_forget_window(window: xproto::Window) {
     XDND_PROPERTIES.with_borrow_mut(|properties| {
         for p in properties.iter_mut().filter(|p| p.waiting.is_some_and(|(requestor, _, _)| requestor == window)) {
             p.waiting = None;
+            p.since = None;
         }
     })
 }
@@ -3334,6 +3379,7 @@ fn xdnd_release_property(property: u32) {
     XDND_PROPERTIES.with_borrow_mut(|properties| {
         if let Some(p) = properties.iter_mut().find(|p| p.atom == property) {
             p.waiting = None;
+            p.since = None;
         }
     })
 }
@@ -4214,7 +4260,12 @@ mod tests {
     // ShareX patch: #436
     #[test]
     fn a_drag_property_waits_for_its_own_answer() {
-        XDND_PROPERTIES.with_borrow_mut(|p| *p = vec![XdndProperty { atom: 900, waiting: None }, XdndProperty { atom: 901, waiting: None }]);
+        XDND_PROPERTIES.with_borrow_mut(|p| {
+            *p = vec![
+                XdndProperty { atom: 900, waiting: None, since: None },
+                XdndProperty { atom: 901, waiting: None, since: None },
+            ];
+        });
         xdnd_reserve_property(900, (7, 50, 1000));
         // A free one is given while 900 waits.
         XDND_PROPERTIES.with_borrow(|p| assert_eq!(p.iter().find(|p| p.waiting.is_none()).map(|p| p.atom), Some(901)));
@@ -4237,5 +4288,40 @@ mod tests {
         XDND_PROPERTIES.with_borrow(|p| assert!(p[1].waiting.is_none()));
         // Answers in other properties aren't ours.
         assert!(!xdnd_handler_answer(&answer(7, 51, 1001, 555)));
+    }
+
+    // ShareX patch: #254
+    #[test]
+    fn incr_part_rejects_nonzero_bytes_after_and_bad_format() {
+        let mut incr = XdndIncr::default();
+        assert_eq!(incr.push_reply(8, 0, b"hello"), XdndIncrStep::More);
+        assert_eq!(incr.push_reply(8, 1, b"world"), XdndIncrStep::TooLarge);
+        assert!(incr.data.is_empty());
+
+        let mut incr = XdndIncr::default();
+        assert_eq!(incr.push_reply(32, 0, b"abcd"), XdndIncrStep::TooLarge);
+        assert!(incr.data.is_empty());
+
+        // An empty part ends the transfer even if the X server reports format 0.
+        let mut incr = XdndIncr::default();
+        assert_eq!(incr.push_reply(8, 0, b"ok"), XdndIncrStep::More);
+        assert_eq!(incr.push_reply(0, 0, b""), XdndIncrStep::Done(b"ok".to_vec()));
+    }
+
+    // ShareX patch: #436
+    #[test]
+    fn xdnd_properties_expire_after_timeout_and_respect_cap() {
+        let start = Instant::now();
+        let mut props = vec![
+            XdndProperty { atom: 100, waiting: Some((7, 50, 1)), since: Some(start) },
+            XdndProperty { atom: 101, waiting: Some((7, x11rb::NONE, 0)), since: None },
+        ];
+        // Still within the timeout: neither slot is free.
+        assert_eq!(xdnd_select_property(&mut props, start + Duration::from_secs(1)), None);
+        // After XDND_DROP_TIMEOUT: the regular waiting slot expires, while the kept INCR slot stays reserved.
+        assert_eq!(xdnd_select_property(&mut props, start + XDND_DROP_TIMEOUT), Some(100));
+        assert!(props[0].waiting.is_none());
+        assert_eq!(props[1].waiting, Some((7, x11rb::NONE, 0)));
+        assert_eq!(XDND_MAX_PROPERTIES, 16);
     }
 }
