@@ -566,8 +566,19 @@ fn drop_window(window: &WaylandWindowStatePtr) -> DropWindow {
 /// tells the handler, with the drop when one came while it was read. A read that fails, or ends after the drag is
 /// over, tells the handler nothing and leaves the drop refused.
 fn read_external_drag(this: &WaylandClientStatePtr, state: &mut WaylandClientState, read: ExternalRead, generation: u64) {
+    let pipe = match Pipe::new() {
+        Ok(pipe) => pipe,
+        Err(err) => {
+            log::error!("error creating drag and drop pipe: {err:?}");
+            read.offer.destroy();
+            if state.drag.is_uri_read_current(generation) {
+                state.drag.reading = None;
+                state.drag.file_read = None;
+            }
+            return;
+        }
+    };
     read.offer.accept(read.serial, Some(read.mime_type.clone()));
-    let pipe = Pipe::new().unwrap();
     read.offer.receive(read.mime_type.clone(), unsafe { BorrowedFd::borrow_raw(pipe.write.as_raw_fd()) });
     let fd = pipe.read;
     drop(pipe.write);
@@ -3146,7 +3157,18 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                     let file_dropped = Rc::new(std::cell::Cell::new(None)); // ShareX patch: #254
                     state.drag.file_read = external_read.is_none().then(|| FileRead { offer: data_offer.clone(), position, dropped: file_dropped.clone() }); // ShareX patch: #254
 
-                    let pipe = Pipe::new().unwrap();
+                    let pipe = match Pipe::new() {
+                        Ok(pipe) => pipe,
+                        Err(err) => {
+                            log::error!("error creating drag and drop pipe: {err:?}");
+                            if let Some(read) = external_read {
+                                read.offer.destroy();
+                            }
+                            state.drag.reading = None;
+                            state.drag.file_read = None;
+                            return;
+                        }
+                    };
                     data_offer.receive(FILE_LIST_MIME_TYPE.to_string(), unsafe {
                         BorrowedFd::borrow_raw(pipe.write.as_raw_fd())
                     });
