@@ -3188,17 +3188,7 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 }
                             };
 
-                            let paths: SmallVec<[_; 2]> = file_list
-                                .lines()
-                                .filter_map(|path| Url::parse(path).log_err())
-                                .filter_map(|url| match url.to_file_path() {
-                                    Ok(url) => Some(url),
-                                    Err(()) => {
-                                        log::error!("Failed turn {url:?} into a file path");
-                                        None
-                                    }
-                                })
-                                .collect();
+                            let paths: SmallVec<[_; 2]> = external_drop::local_file_paths(&file_list).collect(); // ShareX patch: #436
                             let position = Point::new(x.into(), y.into());
 
                             if let Some(read) = external_read { // ShareX patch: #436

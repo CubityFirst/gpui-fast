@@ -10,7 +10,6 @@ use gpui_util::{
     ResultExt as _,
     collections::{FxHashMap, FxHashSet},
 };
-use http_client::Url;
 use log::Level;
 use smallvec::SmallVec;
 use std::{
@@ -1129,12 +1128,7 @@ impl X11Client {
                 return Some(());
             }
             // Local files go to GPUI, with a drop that waited for them.
-            let paths: SmallVec<[_; 2]> = file_list
-                .lines()
-                .filter(|line| !line.starts_with('#')) // ShareX patch: #254 (comment lines, RFC 2483)
-                .filter_map(|path| Url::parse(path.trim()).log_err()) // ShareX patch: #254
-                .filter_map(|url| url.to_file_path().ok())
-                .collect();
+            let paths: SmallVec<[_; 2]> = external_drop::local_file_paths(&file_list).collect(); // ShareX patch: #436, #254
             state.xdnd_state.retrieved = true;
             if pending_drop.is_some() {
                 let x = &state.xdnd_state;

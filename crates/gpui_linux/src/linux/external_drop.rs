@@ -120,12 +120,30 @@ pub(crate) fn emit(window: DropWindow, event: ExternalDropEvent) {
     }
 }
 
+/// Local file paths from a `text/uri-list` (RFC 2483): trims each line, skips `#` comments, parses each URL and
+/// requires the `file` scheme before calling `to_file_path()` (on Unix `url::Url::to_file_path` does not check the
+/// scheme), and rejects paths with interior NUL bytes.
+pub(crate) fn local_file_paths(uri_list: &str) -> impl Iterator<Item = std::path::PathBuf> + '_ {
+    uri_list.lines().filter_map(|line| {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let url = url::Url::parse(line).ok()?;
+        if url.scheme() != "file" {
+            return None;
+        }
+        let path = url.to_file_path().ok()?;
+        if path.as_os_str().as_encoded_bytes().contains(&0) {
+            return None;
+        }
+        Some(path)
+    })
+}
+
 /// Whether a `text/uri-list` holds no local file. Such a drag goes to the handler when it offers one of its types.
 pub(crate) fn has_no_local_file(uri_list: &str) -> bool {
-    !uri_list
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .any(|l| url::Url::parse(l.trim()).is_ok_and(|u| u.to_file_path().is_ok()))
+    local_file_paths(uri_list).next().is_none()
 }
 
 #[cfg(test)]
@@ -189,7 +207,42 @@ mod tests {
     fn uri_lists_without_local_files() {
         assert!(has_no_local_file("https://example.com/a.png\r\n"));
         assert!(has_no_local_file(""));
+        assert!(has_no_local_file(
+            "http://localhost/tmp/a.png\r\nhttps://localhost:8080/tmp/a.png?q=1\r\nsftp:///tmp/a.png\r\nfile://remote.example/tmp/a.png\r\n"
+        ));
         assert!(!has_no_local_file("# comment\r\nfile:///tmp/a.png\r\n"));
         assert!(!has_no_local_file("https://example.com/\nfile:///tmp/a%20b.png"));
+    }
+
+    #[test]
+    fn local_file_paths_requires_file_scheme_and_rejects_nuls() {
+        let rejected = [
+            "http://localhost/tmp/a.png",
+            "https://localhost:8080/tmp/a.png?q=1",
+            "sftp:///tmp/a.png",
+            "file://remote.example/tmp/a.png",
+            "file:///tmp/a%00b.png",
+            "file:///tmp/a\0b.png",
+            "# file:///tmp/a.png",
+            "   # file:///tmp/a.png",
+        ];
+        for line in rejected {
+            let paths: Vec<_> = local_file_paths(line).collect();
+            assert!(paths.is_empty(), "expected no path for {line:?}, got {paths:?}");
+            assert!(has_no_local_file(line), "expected has_no_local_file for {line:?}");
+        }
+
+        let paths: Vec<_> = local_file_paths(
+            "  # comment\r\n  file:///tmp/a.png  \r\nfile://localhost/tmp/a.png\nfile:///tmp/a%20b.png\r\n",
+        )
+        .collect();
+        assert_eq!(
+            paths,
+            vec![
+                std::path::PathBuf::from("/tmp/a.png"),
+                std::path::PathBuf::from("/tmp/a.png"),
+                std::path::PathBuf::from("/tmp/a b.png"),
+            ]
+        );
     }
 }
