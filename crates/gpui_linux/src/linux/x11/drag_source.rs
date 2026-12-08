@@ -146,6 +146,11 @@ impl XdndSource {
         !self.done && !self.dropped && self.pending_drop.is_none()
     }
 
+    /// Whether the drag is currently waiting for a target's `XdndStatus` or `XdndFinished`.
+    pub(crate) fn awaiting_reply(&self) -> bool {
+        !self.done && (self.waiting_status || self.dropped)
+    }
+
     /// The pointer moved to `root`, over `target` (found by the caller), with `keys` held.
     pub(crate) fn moved(&mut self, target: Option<Target>, root: (i16, i16), time: u32, keys: Keys) -> Vec<Out> {
         let mut out = Vec::new();
@@ -370,6 +375,31 @@ mod tests {
         s.status(B.window, true, Some(Action::Copy));
         s.released(150);
         assert_eq!(s.finished(B.window, false), [Out::Done(true)]);
+    }
+
+    #[test]
+    fn awaiting_reply_is_only_true_while_waiting_for_status_or_finished() {
+        let mut s = XdndSource::new(DragActions::Copy);
+        assert!(!s.awaiting_reply());
+        // Over a target: waiting for XdndStatus.
+        s.moved(Some(A), (1, 0), 100, NO_KEYS);
+        assert!(s.awaiting_reply());
+        // Target answered: holding the pointer still must not time out a live drag.
+        s.status(A.window, true, Some(Action::Copy));
+        assert!(!s.awaiting_reply());
+        // Moving off the target clears any pending wait.
+        s.moved(Some(A), (2, 0), 101, NO_KEYS);
+        assert!(s.awaiting_reply());
+        s.moved(None, (3, 0), 102, NO_KEYS);
+        assert!(!s.awaiting_reply());
+        // After drop, waiting for XdndFinished until finished arrives.
+        s.moved(Some(A), (4, 0), 103, NO_KEYS);
+        s.status(A.window, true, Some(Action::Copy));
+        assert!(!s.awaiting_reply());
+        s.released(200);
+        assert!(s.awaiting_reply());
+        s.finished(A.window, true);
+        assert!(!s.awaiting_reply());
     }
 
     #[test]

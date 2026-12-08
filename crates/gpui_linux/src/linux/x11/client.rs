@@ -1264,8 +1264,17 @@ impl X11Client {
                 if !self.0.borrow().drag_source.as_ref().is_some_and(|d| d.source.follows_pointer()) {
                     return None;
                 }
-                let target = self.drag_target(root, position, source_window);
-                self.with_drag(|d| d.moved(target, position, e.time, keys(e.mods)))
+                if e.button_mask.first().copied().unwrap_or(0) & (1 << 1) == 0 {
+                    log::debug!("X11 file drag saw motion with button 1 up: cancelling");
+                    self.with_drag(|d| d.timed_out())
+                } else {
+                    let target = self.drag_target(root, position, source_window);
+                    self.with_drag(|d| d.moved(target, position, e.time, keys(e.mods)))
+                }
+            }
+            Event::SelectionClear(e) if e.selection == atoms.XdndSelection && e.owner == source_window => {
+                log::debug!("X11 file drag lost XdndSelection: cancelling");
+                self.with_drag(|d| d.timed_out())
             }
             Event::XinputButtonPress(_) => return None,
             // Only the left button's release drops; the wheel and the other buttons are the drag's too.
@@ -3398,7 +3407,12 @@ fn drag_start_timer(state: &mut X11ClientState) {
         .loop_handle
         .insert_source(calloop::timer::Timer::from_duration(DRAG_SOURCE_TIMEOUT), move |_, (), _| {
             if let Some(client) = this.get_client() {
-                let current = client.0.borrow().drag_source.as_ref().is_some_and(|d| d.timer == timer && d.window == window);
+                let current = client
+                    .0
+                    .borrow()
+                    .drag_source
+                    .as_ref()
+                    .is_some_and(|d| d.timer == timer && d.window == window && d.source.awaiting_reply());
                 if current {
                     log::warn!("a drag of files out of a window got no answer: it is cancelled");
                     let out = client.with_drag(|d| d.timed_out());
