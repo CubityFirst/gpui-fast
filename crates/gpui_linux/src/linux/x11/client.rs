@@ -210,6 +210,11 @@ const XDND_MAX_SUPERSEDED: usize = 4;
 /// Sets aside `drag`, whose drop still waits for its data, as a newer drag starts. Returns the oldest one set aside
 /// when there are too many, to be refused.
 fn xdnd_supersede(superseded: &mut Vec<Xdnd>, drag: Xdnd) -> Option<Xdnd> {
+    // The newer drag must not ask for its data into the property this drop's answer goes in: keep it for as long as
+    // the drop can wait. One an `INCR` transfer is in is kept for good already.
+    if let Some(time) = drag.requested.filter(|_| drag.incr.is_none()) {
+        xdnd_reserve_property(drag.property, (drag.target, drag.drag_type, time));
+    }
     superseded.push(drag);
     (superseded.len() > XDND_MAX_SUPERSEDED).then(|| superseded.remove(0))
 }
@@ -1123,7 +1128,9 @@ impl X11Client {
             || x.requested != Some(event.time)
             || (event.property != x11rb::NONE && event.property != x.property)
         {
-            if let Some(index) = xdnd_superseded_answer(&state.xdnd_superseded, &event) {
+            let superseded = xdnd_superseded_answer(&state.xdnd_superseded, &event)
+                .filter(|_| event.selection == state.atoms.XdndSelection); // ShareX patch: #1384
+            if let Some(index) = superseded {
                 self.xdnd_superseded_reply(state, index, event); // ShareX patch: #1384
                 return Some(()); // ShareX patch: #1384
             } // ShareX patch: #1384
@@ -4658,6 +4665,33 @@ mod tests {
     }
 
     // ShareX patch: #436
+    // ShareX patch: #1384
+    #[test]
+    fn a_superseded_drop_keeps_its_property_from_the_newer_drag() {
+        // The request is nearly as old as a reservation lasts, as one made long before a slow drop is.
+        let made = Instant::now() - XDND_DROP_TIMEOUT + Duration::from_secs(1);
+        XDND_PROPERTIES.with_borrow_mut(|p| {
+            *p = vec![XdndProperty {
+                atom: 901,
+                waiting: Some((50, 7, 1000)),
+                since: Some(made),
+            }];
+        });
+        let drop = Xdnd {
+            target: 50,
+            drag_type: 7,
+            requested: Some(1000),
+            property: 901,
+            ..Default::default()
+        };
+        xdnd_supersede(&mut Vec::new(), drop);
+        let later = made + XDND_DROP_TIMEOUT;
+        XDND_PROPERTIES.with_borrow_mut(|p| {
+            assert_eq!(xdnd_select_property(p, later), None);
+            p.clear();
+        });
+    }
+
     #[test]
     fn xdnd_properties_expire_after_timeout_and_respect_cap() {
         let start = Instant::now();
