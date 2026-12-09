@@ -19,12 +19,15 @@
 //! extra type it offers is read after that one, and comes with it (`extra`). When the extra type can't be read, the
 //! drag comes without it.
 //!
+//! ShareX patch: #1384: a drop still waiting for its data when a newer drag comes over a window is not lost. When its
+//! data comes after the newer drag's, the handler hears of it as [`ExternalDropEvent::LateDrop`], on its own.
+//!
 //! The handler runs on the main thread, inside the platform's event dispatch, so it must not call back into GPUI;
 //! queue the event and handle it from a task.
 
 use std::{cell::RefCell, rc::Rc};
 
-use gpui::{Pixels, Point};
+use gpui::{ExternalPaths, FileDropEvent, Pixels, Point};
 
 /// The window a drag is over, as its raw window handle names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -48,6 +51,34 @@ pub enum ExternalDropEvent {
     Exited,
     /// The drag was dropped on the window.
     Dropped { position: Point<Pixels> },
+    /// ShareX patch: #1384: a drop of an earlier drag, whose data came only after a newer drag had come over a window.
+    /// It stands alone: no `Entered` comes before it and no `Dropped` after it, and the drag that is over a window now,
+    /// if the handler has one, goes on as it was.
+    LateDrop {
+        position: Point<Pixels>,
+        mime_type: String,
+        data: Vec<u8>,
+        extra: Option<(String, Vec<u8>)>,
+    },
+}
+
+// ShareX patch: #1384
+/// Gives GPUI the files of an earlier drag, dropped before its file list had come, when the list comes. GPUI has one
+/// file drag for all its windows, so a newer one it already holds (`newer`: its window, position and files) leaves for
+/// the drop and comes back after it. `send` hands an event to a window.
+pub(crate) fn late_file_drop<W>(
+    (window, position, paths): (W, Point<Pixels>, ExternalPaths),
+    newer: Option<(W, Point<Pixels>, ExternalPaths)>,
+    mut send: impl FnMut(&W, FileDropEvent),
+) {
+    if let Some((newer_window, ..)) = &newer {
+        send(newer_window, FileDropEvent::Exited);
+    }
+    send(&window, FileDropEvent::Entered { position, paths });
+    send(&window, FileDropEvent::Submit { position });
+    if let Some((window, position, paths)) = newer {
+        send(&window, FileDropEvent::Entered { position, paths });
+    }
 }
 
 type Callback = Rc<dyn Fn(DropWindow, ExternalDropEvent)>;
@@ -201,6 +232,49 @@ mod tests {
         clear_handler();
         emit(DropWindow::X11(7), ExternalDropEvent::Exited);
         assert_eq!(seen.get(), 1);
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn a_late_file_drop_takes_the_newer_drag_out_and_puts_it_back() {
+        let files =
+            |name: &str| ExternalPaths([std::path::PathBuf::from(name)].into_iter().collect());
+        let position = Point::default();
+        let sent = |newer| {
+            let mut sent = Vec::new();
+            late_file_drop(("old", position, files("/a")), newer, |w, e| {
+                sent.push((*w, e))
+            });
+            sent
+        };
+        let old = [
+            (
+                "old",
+                FileDropEvent::Entered {
+                    position,
+                    paths: files("/a"),
+                },
+            ),
+            ("old", FileDropEvent::Submit { position }),
+        ];
+        assert_eq!(format!("{:?}", sent(None)), format!("{old:?}"));
+        let [entered, submit] = old;
+        let around = [
+            ("new", FileDropEvent::Exited),
+            entered,
+            submit,
+            (
+                "new",
+                FileDropEvent::Entered {
+                    position,
+                    paths: files("/b"),
+                },
+            ),
+        ];
+        assert_eq!(
+            format!("{:?}", sent(Some(("new", position, files("/b"))))),
+            format!("{around:?}")
+        );
     }
 
     #[test]
