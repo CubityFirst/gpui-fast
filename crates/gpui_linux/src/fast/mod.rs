@@ -23,4 +23,6 @@ pub(crate) mod x11_pointer_exit;
 #[cfg(feature = "x11")]
 pub(crate) mod x11_scale;
 #[cfg(feature = "x11")]
+pub(crate) mod x11_user_time;
+#[cfg(feature = "x11")]
 pub(crate) mod xim;

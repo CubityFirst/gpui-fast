@@ -272,6 +272,7 @@ pub struct X11WindowState {
     /// outlive the window, which a display mode switch relies on.
     pub(crate) renderer: Option<WgpuRenderer>,
     pub(crate) fast_composition: crate::fast::composition::x11::Composition,
+    pub(crate) fast_user_time: crate::fast::x11_user_time::UserTime,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -848,6 +849,12 @@ impl X11WindowState {
                     visual.depth,
                     visual.id,
                 ),
+                fast_user_time: crate::fast::x11_user_time::UserTime::before_map(
+                    xcb,
+                    x_window,
+                    params.focus,
+                    &params.kind,
+                )?,
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -1568,6 +1575,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        crate::fast::x11_user_time::before_activate(&self.0);
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
