@@ -1,8 +1,37 @@
-# ShareX patches for gpui-fast-linux
+# ShareX patches for GPUI Fast
+
+ShareX builds the `sharex` branch: `gpui-fast-linux` 0.1.22+sharex.6 and `gpui-fast` 0.1.22+sharex.1. ShareX-Rust pins
+the commit in its `Cargo.toml` (`d58dd43c5` on 10 December 2026).
+
+## At a glance
+
+Ten patches on top of upstream `v0.1.22`.
+
+| # | Where | What was wrong | ShareX-Rust issue | Commits | Upstream |
+|---|---|---|---|---|---|
+| 1 | Linux | With more than one input seat, windows ignored the keyboard and mouse | none (Zed 66735) | [`0101704`](https://github.com/ShareX/gpui-fast/commit/0101704) | Known Zed issue, not fixed on 1 Dec 2026 |
+| 2 | Linux | Dragged text and links (not files) could not be dropped | #436 | [`287d845`](https://github.com/ShareX/gpui-fast/commit/287d845) [`ba5fc04`](https://github.com/ShareX/gpui-fast/commit/ba5fc04) | Not proposed |
+| 3 | Linux | Large, late or repeated file drops were cut short or lost | #254 | [`c5b83da`](https://github.com/ShareX/gpui-fast/commit/c5b83da) [`fc06248`](https://github.com/ShareX/gpui-fast/commit/fc06248) [`f2e1f54`](https://github.com/ShareX/gpui-fast/commit/f2e1f54) | Not proposed yet |
+| 4 | Linux | An image dragged from a browser came without the image | #1255 | [`a133cc9`](https://github.com/ShareX/gpui-fast/commit/a133cc9) [`a21cb3d`](https://github.com/ShareX/gpui-fast/commit/a21cb3d) | Not proposed |
+| 5 | Linux | Files could not be dragged out of a window (X11), or only with GPUI's own gesture | #422 | [`9ab84e3`](https://github.com/ShareX/gpui-fast/commit/9ab84e3) [`be2236c`](https://github.com/ShareX/gpui-fast/commit/be2236c) [`566be6e`](https://github.com/ShareX/gpui-fast/commit/566be6e) [`26b3c6b`](https://github.com/ShareX/gpui-fast/commit/26b3c6b) | Not proposed |
+| 6 | X11 | A maximized or full screen window had no restore size to save | #803 | [`7cb44e5`](https://github.com/ShareX/gpui-fast/commit/7cb44e5) [`dde540b`](https://github.com/ShareX/gpui-fast/commit/dde540b) [`ac28d74`](https://github.com/ShareX/gpui-fast/commit/ac28d74) | Not proposed yet |
+| 7 | X11 | Overlay windows opened 2 px to the right | #1438 | [`2e04751`](https://github.com/ShareX/gpui-fast/commit/2e04751) | Not reported |
+| 8 | Wayland | A second copy of the app could not bring the first one forward | #1427 | [`8e1cdb7`](https://github.com/ShareX/gpui-fast/commit/8e1cdb7) | Not proposed |
+| 9 | X11 | Windows opened with `focus: false` took the keyboard anyway | #1338 | [`f4a5661`](https://github.com/ShareX/gpui-fast/commit/f4a5661) [`d58dd43`](https://github.com/ShareX/gpui-fast/commit/d58dd43) | Branch [`upstream/x11-focus-false`](https://github.com/ShareX/gpui-fast/tree/upstream/x11-focus-false) ready, no pull request opened |
+| 10 | All (core) | Dropping files did nothing after a key press | #1441 | [`80e5641`](https://github.com/ShareX/gpui-fast/commit/80e5641) | Branch [`upstream/file-drop-pointer-input`](https://github.com/ShareX/gpui-fast/tree/upstream/file-drop-pointer-input) ready, no pull request opened |
+
+Not patches: [`3531ffa`](https://github.com/ShareX/gpui-fast/commit/3531ffa), [`94661e1`](https://github.com/ShareX/gpui-fast/commit/94661e1)
+and [`3d8ac57`](https://github.com/ShareX/gpui-fast/commit/3d8ac57) only package or version the two crates.
+
+To check this list against the branch: `git log --no-merges 0790213..sharex`. A new patch gets a row here and under
+Details, in the same push.
+
+## How the branch is built
 
 The branch `sharex` is `ShareX/gpui-fast` at `v0.1.22` (0790213, the commit `gpui-fast-linux` 0.1.22 was published
 from; the published sources match `crates/gpui_linux` there apart from Longbridge's modification notices) plus the
-patches below, one commit each, in `crates/gpui_linux` (and one in the core crate, see Core patch). The Linux ones are the seven patches of `ShareX/gpui-pre-linux`
+patches below, in `crates/gpui_linux` (and one in the core crate, see Core patch). Later fixes to a patch are commits of
+their own. The first seven Linux ones are the patches of `ShareX/gpui-pre-linux`
 (`gpui-pre-linux` 0.3.15, Zed `a36d485`), moved onto GPUI Fast's `gpui_linux` (Zed `344bcda` plus the `fast/` layer).
 `ShareX-Rust` dropped that crate in PR 1620 when it moved to GPUI Fast, and none of the patches is in GPUI Fast 0.1.22.
 
@@ -38,7 +67,7 @@ where GPUI Fast added its own line next to ours; nothing else was reworked.
 
 The patch commits keep their original authors (Michael Burr wrote #436 and #1255) and the old messages.
 
-## Patches
+## Details
 
 | Patch | What and why | Upstream |
 |---|---|---|
@@ -50,12 +79,12 @@ The patch commits keep their original authors (Michael Burr wrote #436 and #1255
 | X11 restore bounds (`crates/gpui_linux/src/linux/x11/restore.rs`, new; lines marked `ShareX patch: #803` in `crates/gpui_linux/src/linux/x11.rs` and `crates/gpui_linux/src/linux/x11/window.rs`) | `window_bounds()` and `inner_window_bounds()` of a maximized X11 window returned its current, maximized geometry, so an app had no restore rectangle to save, and a full screen window reported `Windowed` or `Maximized`. Now a maximized window reports `Maximized(restore)` and a full screen one `Fullscreen(restore)`, also while minimized (`is_maximized` is unchanged). The restore bounds are the normal bounds last seen, taken exactly when the app maximizes (`zoom`, `toggle_fullscreen`), and settled when the window manager sends the geometry and `_NET_WM_STATE` in either order: a configure within 250 ms before the window turns maximized was the maximized geometry; after a restore whose geometry hasn't come yet the restore bounds are reported. A full screen change also calls the moved callback, as a maximized one already does | Could go upstream with Zed's X11 backend; not proposed yet. ShareX-Rust #803 |
 | Activate a window with another process's token (`crates/gpui_linux/src/linux/window_activation.rs`, new; lines marked `ShareX patch: #1427` in `crates/gpui_linux/src/gpui_linux.rs`, `crates/gpui_linux/src/linux.rs` and `crates/gpui_linux/src/linux/wayland/client.rs`) | GPUI's `activate_window` on Wayland asks for a token with the serial of the last input this process saw, so a second copy of an app that tells the running one to come forward has no serial and sway refuses. An app calls `gpui_linux::window_activation::activate(window, token)` with the token the second copy read from `XDG_ACTIVATION_TOKEN`; on Wayland that sends `xdg_activation_v1.activate(token, surface)`, as `consume_startup_activation_token` does for the startup token. It returns false and does nothing on X11, when the compositor has no `xdg_activation_v1`, when the window isn't one of the platform's, and for a token that is empty, over 512 bytes or not printable ASCII (the token comes from another process). The token is never logged | Not proposed: Linux only, and upstream has its own activation path. ShareX-Rust #1427 |
 | Windows open where asked on X11 (`crates/gpui_linux/src/linux/x11/window.rs`, lines marked `ShareX patch: #1438`) | Upstream passed `x + 2` to `CreateWindow`, and moves a window that comes back at 0,0 to x 2. A window manager places normal windows again, but override-redirect overlays stayed 2 px right of their monitor. Other windows keep the 0,0 workaround, which now applies to a request for 0,0 (they end at x 2, as before); elsewhere they are created exactly where asked, 2 px left of before. | Not reported |
-| Windows opened with `focus: false` stay unfocused on X11 (`crates/gpui_linux/src/linux/x11/window.rs`, lines marked `ShareX patch: #1338`) | GPUI never read `WindowOptions.focus` on X11, so a window opened with `focus: false` was mapped like any other and the window manager gave it the keyboard focus. The window now gets `_NET_WM_USER_TIME` = 0 (CARDINAL) before it is mapped, which EWMH window managers read as "do not focus on map". `WM_HINTS.input` stays true, so a click still focuses it. `X11Window::activate` deletes that property first (once, and only for a window that still has our 0), because it sends `_NET_ACTIVE_WINDOW` with `CurrentTime` and a window manager that judges the request by the target's own user time (KWin) would refuse it, which left a minimized Scrolling capture window minimized. Pop-ups (override-redirect) are untouched, and so are focused windows, Wayland and the other platforms. Tests: `unfocused_windows_start_with_a_zero_user_time`, `focused_windows_and_pop_ups_leave_the_user_time_unset` and `the_zeroed_user_time_is_deleted_once_and_only_when_it_was_set` | Platform specific and small; not proposed yet. ShareX-Rust #1338 |
+| Windows opened with `focus: false` stay unfocused on X11 (`crates/gpui_linux/src/linux/x11/window.rs`, lines marked `ShareX patch: #1338`) | GPUI never read `WindowOptions.focus` on X11, so a window opened with `focus: false` was mapped like any other and the window manager gave it the keyboard focus. The window now gets `_NET_WM_USER_TIME` = 0 (CARDINAL) before it is mapped, which EWMH window managers read as "do not focus on map". `WM_HINTS.input` stays true, so a click still focuses it. `X11Window::activate` deletes that property first (once, and only for a window that still has our 0), because it sends `_NET_ACTIVE_WINDOW` with `CurrentTime` and a window manager that judges the request by the target's own user time (KWin) would refuse it, which left a minimized Scrolling capture window minimized. Pop-ups (override-redirect) are untouched, and so are focused windows, Wayland and the other platforms. Tests: `unfocused_windows_start_with_a_zero_user_time`, `focused_windows_and_pop_ups_leave_the_user_time_unset` and `the_zeroed_user_time_is_deleted_once_and_only_when_it_was_set` | Branch `upstream/x11-focus-false` (`541a280b`) ready; no pull request opened. ShareX-Rust #1338 |
 
 ## Core patch (`gpui-fast`, `sharex/gpui-fast`)
 
 | Patch | What and why | Upstream |
 |---|---|---|
-| File drops are pointer input (`crates/gpui/src/window.rs`, `Window::dispatch_event`, lines marked `ShareX patch (ShareX-Rust #1441)`) | `dispatch_event` set `last_input_modality` from the raw event, so `PlatformInput::FileDrop` fell under `_ => self.last_input_modality` and kept `Keyboard` after a key press. The drop's synthesized `MouseMove` and `MouseUp` are hover-gated (`HitboxId::is_hovered` is false while the modality is keyboard), so `on_drop` never fired until the user moved the real mouse. `FileDropEvent::Entered`, `Pending` and `Submit` now set the modality to `Mouse`; `Exited` and `Ended` leave it alone. Tests: `file_drop_after_a_key_press_is_pointer_input_and_fires_on_drop` and `file_drop_exit_and_end_keep_keyboard_modality` | Platform independent and small, so it could go upstream as it is; not proposed yet. ShareX-Rust #1441 |
+| File drops are pointer input (`crates/gpui/src/window.rs`, `Window::dispatch_event`, lines marked `ShareX patch (ShareX-Rust #1441)`) | `dispatch_event` set `last_input_modality` from the raw event, so `PlatformInput::FileDrop` fell under `_ => self.last_input_modality` and kept `Keyboard` after a key press. The drop's synthesized `MouseMove` and `MouseUp` are hover-gated (`HitboxId::is_hovered` is false while the modality is keyboard), so `on_drop` never fired until the user moved the real mouse. `FileDropEvent::Entered`, `Pending` and `Submit` now set the modality to `Mouse`; `Exited` and `Ended` leave it alone. Tests: `file_drop_after_a_key_press_is_pointer_input_and_fires_on_drop` and `file_drop_exit_and_end_keep_keyboard_modality` | Platform independent and small. Branch `upstream/file-drop-pointer-input` (`c774cba2`) ready; no pull request opened. ShareX-Rust #1441 |
 
 Drop a patch when a `gpui-fast-linux` release has it (or an equivalent); drop the whole fork once none is left.

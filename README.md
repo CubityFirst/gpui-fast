@@ -1,3 +1,6 @@
+> **ShareX team fork.** The `sharex` branch is what ShareX builds: upstream `v0.1.22` plus our patches.
+> **[See every patch in PATCHES.md](PATCHES.md).** The rest of this page is upstream's README.
+
 # GPUI Fast
 
 A performance-focused fork of [Zed's GPUI](https://gpui.rs) with incremental rendering and native window composition. [v0.1.0](https://github.com/longbridge/gpui-fast/releases/tag/v0.1.0) is available on crates.io. The project remains experimental.
