@@ -6623,6 +6623,13 @@ impl Window {
             PlatformInput::KeyDown(_) => InputModality::Keyboard,
             PlatformInput::MouseMove(_) | PlatformInput::MouseDown(_) => InputModality::Mouse,
             PlatformInput::Touch(_) => InputModality::Touch,
+            // ShareX patch (ShareX-Rust #1441): a file drop is pointer input. Its synthesized MouseMove and MouseUp
+            // are hover-gated, so after a key press they were dropped and the drop did nothing.
+            PlatformInput::FileDrop(
+                FileDropEvent::Entered { .. }
+                | FileDropEvent::Pending { .. }
+                | FileDropEvent::Submit { .. },
+            ) => InputModality::Mouse,
             _ => self.last_input_modality,
         };
         if self.last_input_modality != old_modality {
@@ -10288,6 +10295,98 @@ mod tests {
                     move |path: &PathBuf, _, _| observed_drops.borrow_mut().push(path.clone())
                 })
         }
+    }
+
+    // ShareX patch (ShareX-Rust #1441)
+    struct FileDropTargetView(Rc<RefCell<Vec<PathBuf>>>);
+
+    impl Render for FileDropTargetView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().id("file-drop-target").size_full().on_drop({
+                let observed_drops = self.0.clone();
+                move |paths: &ExternalPaths, _, _| {
+                    observed_drops
+                        .borrow_mut()
+                        .extend(paths.paths().iter().cloned())
+                }
+            })
+        }
+    }
+
+    // ShareX patch (ShareX-Rust #1441)
+    #[gpui::test]
+    fn file_drop_after_a_key_press_is_pointer_input_and_fires_on_drop(cx: &mut TestAppContext) {
+        let observed_drops = Rc::new(RefCell::new(Vec::new()));
+        let window: AnyWindowHandle = cx
+            .add_window({
+                let observed_drops = observed_drops.clone();
+                move |_, _| FileDropTargetView(observed_drops)
+            })
+            .into();
+        let position = point(px(30.), px(30.));
+        let path = PathBuf::from("/tmp/dropped-after-key");
+        let external_paths = || ExternalPaths([path.clone()].into_iter().collect());
+
+        let update_result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("down").expect("valid keystroke"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            assert!(window.last_input_was_keyboard());
+
+            for (event, expected_drops) in [
+                (
+                    FileDropEvent::Entered {
+                        position,
+                        paths: external_paths(),
+                    },
+                    0,
+                ),
+                (FileDropEvent::Pending { position }, 0),
+                (FileDropEvent::Submit { position }, 1),
+            ] {
+                window.dispatch_event(event.to_platform_input(), cx);
+                assert!(!window.last_input_was_keyboard());
+                assert_eq!(observed_drops.borrow().len(), expected_drops);
+            }
+            assert_eq!(
+                observed_drops.borrow().as_slice(),
+                std::slice::from_ref(&path)
+            );
+        });
+        assert!(
+            update_result.is_ok(),
+            "failed to drop after a key press: {update_result:?}"
+        );
+    }
+
+    // ShareX patch (ShareX-Rust #1441)
+    #[gpui::test]
+    fn file_drop_exit_and_end_keep_keyboard_modality(cx: &mut TestAppContext) {
+        let window: AnyWindowHandle = cx
+            .add_window(|_, _| FileDropExitView(Rc::new(Cell::new(0))))
+            .into();
+        let update_result = cx.update_window(window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.dispatch_event(
+                PlatformInput::KeyDown(KeyDownEvent {
+                    keystroke: Keystroke::parse("down").expect("valid keystroke"),
+                    is_held: false,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+            window.dispatch_event(FileDropEvent::Exited.to_platform_input(), cx);
+            assert!(window.last_input_was_keyboard());
+            window.dispatch_event(FileDropEvent::Ended.to_platform_input(), cx);
+            assert!(window.last_input_was_keyboard());
+        });
+        assert!(update_result.is_ok(), "{update_result:?}");
     }
 
     #[gpui::test]
