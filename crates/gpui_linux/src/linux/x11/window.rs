@@ -63,6 +63,7 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
         _NET_WM_PID,
+        _NET_WM_USER_TIME, // ShareX patch: #1338
         _NET_WM_NAME,
         _NET_WM_ICON,
         _NET_WM_STATE,
@@ -433,6 +434,16 @@ where
         .with_context(failure_context)
 }
 
+/// The `_NET_WM_USER_TIME` a new window starts with, or `None` to leave the property unset.
+///
+/// ShareX patch: #1338. GPUI never read `WindowOptions.focus` on X11, so a window opened with
+/// `focus: false` was mapped like any other and the window manager focused it. EWMH says a
+/// window whose `_NET_WM_USER_TIME` is 0 at map time should not take the focus. A pop-up is
+/// override-redirect, so the window manager never sees it and the property would do nothing.
+fn initial_user_time(focus: bool, kind: &WindowKind) -> Option<u32> {
+    (!focus && *kind != WindowKind::PopUp).then_some(0)
+}
+
 /// Sets or clears the ICCCM WM_HINTS urgency flag, preserving the other hints.
 ///
 /// Clearing when the flag isn't set is skipped: writing it back would create a
@@ -606,6 +617,20 @@ impl X11WindowState {
                     &[pid],
                 ),
             )?;
+
+            // ShareX patch: #1338 (WM_HINTS.input stays true, so a click still focuses the window).
+            if let Some(user_time) = initial_user_time(params.focus, &params.kind) {
+                check_reply(
+                    || "X11 ChangeProperty for _NET_WM_USER_TIME failed.",
+                    xcb.change_property32(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        atoms._NET_WM_USER_TIME,
+                        xproto::AtomEnum::CARDINAL,
+                        &[user_time],
+                    ),
+                )?;
+            }
 
             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
             // ShareX patch: #1438 (not for an override-redirect window, which is placed exactly where it was asked).
@@ -2151,5 +2176,32 @@ struct TrivialDeactivationHandler {
 impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         (self.callback)();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unfocused_windows_start_with_a_zero_user_time() {
+        // ShareX patch: #1338
+        for kind in [WindowKind::Normal, WindowKind::Floating, WindowKind::Dialog] {
+            assert_eq!(initial_user_time(false, &kind), Some(0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn focused_windows_and_pop_ups_leave_the_user_time_unset() {
+        let kinds = [
+            WindowKind::Normal,
+            WindowKind::Floating,
+            WindowKind::Dialog,
+            WindowKind::PopUp,
+        ];
+        for kind in kinds {
+            assert_eq!(initial_user_time(true, &kind), None, "{kind:?}");
+        }
+        assert_eq!(initial_user_time(false, &WindowKind::PopUp), None);
     }
 }
