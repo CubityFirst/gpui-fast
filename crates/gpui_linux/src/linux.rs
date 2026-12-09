@@ -3,6 +3,8 @@ mod dispatcher;
 pub mod external_drop; // ShareX patch: #436
 #[cfg(any(feature = "wayland", feature = "x11"))]
 pub mod file_drag; // ShareX patch: #422
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub mod window_activation; // ShareX patch: #1427
 mod display_connection;
 mod headless;
 mod keyboard;

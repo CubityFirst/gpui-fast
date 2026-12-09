@@ -695,6 +695,20 @@ fn wayland_file_drag(
     client.start_external_drag(&surface, &payload, actions, Some(on_end))
 }
 
+// ShareX patch: #1427
+/// Activates `window` with a token another process made, for `window_activation::activate`.
+fn wayland_activate_with_token(client: &WaylandClientStatePtr, window: DropWindow, token: &str) -> bool {
+    let DropWindow::Wayland(surface) = window else { return false };
+    let Some(rc) = client.0.upgrade() else { return false };
+    let state = rc.borrow();
+    let Some(activation) = state.globals.activation.as_ref() else { return false };
+    let Some(surface) = state.windows.values().map(|w| w.surface()).find(|s| s.id().as_ptr() as usize == surface) else {
+        return false;
+    };
+    activation.activate(token.to_string(), &surface);
+    true
+}
+
 fn file_uri_list(paths: &FileDragPaths) -> String {
     paths
         .entries()
@@ -1339,6 +1353,11 @@ impl WaylandConnection {
             let client = pointer.clone(); // ShareX patch: #422
             move |window, paths, actions, on_end| wayland_file_drag(&client, window, paths, actions, on_end) // ShareX patch: #422
         }); // ShareX patch: #422
+        // Bringing a window forward with a token from another process. // ShareX patch: #1427
+        crate::linux::window_activation::register({ // ShareX patch: #1427
+            let client = pointer.clone(); // ShareX patch: #1427
+            move |window, token| wayland_activate_with_token(&client, window, token) // ShareX patch: #1427
+        }); // ShareX patch: #1427
 
         client.register_source(
             handle.insert_source(frame_ping_source, {
