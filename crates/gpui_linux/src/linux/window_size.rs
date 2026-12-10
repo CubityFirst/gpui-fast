@@ -28,6 +28,7 @@ pub(crate) enum SizeLimit {
 /// every size is at least 0, a maximum is at least 1 and never under the minimum (the minimum wins, as in Avalonia),
 /// and both are at most `cap`, the largest surface the GPU can draw. The minimum is truncated, as GPUI truncates it,
 /// and the maximum rounded up, so a window asked to stay within 1000.5 can still be 1000.5 wide.
+#[cfg_attr(not(feature = "wayland"), allow(dead_code))]
 pub(crate) fn protocol_limits(min: Option<Size<Pixels>>, max: Option<Size<Pixels>>, cap: i32) -> ((i32, i32), (i32, i32)) {
     let cap = cap.max(1);
     let truncated = |p: Pixels| (f32::from(p) as i32).clamp(0, cap);
