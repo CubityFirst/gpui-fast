@@ -433,8 +433,23 @@ impl NodeWrapper<'_> {
         if let Some(role_description) = self.braille_role_description() {
             attributes.insert("brailleroledescription", role_description.to_string());
         }
+        // ShareX patch (ShareX-Rust #1226)
+        if let Some(value) = self.combo_box_value() {
+            attributes.insert("valuetext", value);
+        }
 
         attributes
+    }
+
+    // ShareX patch (ShareX-Rust #1226): a combo box's value (the shown or highlighted item) had
+    // no AT-SPI property: AT-SPI's Value interface is numeric and a combo box has no text. Orca
+    // reads a `valuetext` attribute first for a combo box's value. Editable combo boxes keep
+    // their value in their text field.
+    fn combo_box_value(&self) -> Option<String> {
+        if self.0.role() != Role::ComboBox {
+            return None;
+        }
+        self.0.value().filter(|value| !value.is_empty())
     }
 
     fn is_root(&self) -> bool {
@@ -622,6 +637,12 @@ impl NodeWrapper<'_> {
                     ObjectEvent::PropertyChanged(Property::Value(value)),
                 );
             }
+        }
+        // ShareX patch (ShareX-Rust #1226): AT-SPI has no event for an attribute's value, and
+        // Orca presents a focused combo box again on selection-changed, so a new value is
+        // announced as the user changes it.
+        if self.combo_box_value() != old.combo_box_value() {
+            adapter.emit_object_event(self.id(), ObjectEvent::SelectionChanged);
         }
     }
 
@@ -1958,9 +1979,14 @@ pub struct CacheNode {
 #[cfg(test)]
 mod sharex_tests {
     use super::NodeWrapper;
-    use accesskit::{HasPopup, Node, NodeId, Role, Tree as TreeData, TreeId, TreeUpdate};
-    use accesskit_consumer::Tree;
-    use atspi_common::{State, StateSet};
+    use crate::{Adapter, AdapterCallback, AppContext, Event, WindowBounds};
+    use accesskit::{
+        ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, Tree as TreeData, TreeId,
+        TreeUpdate,
+    };
+    use accesskit_consumer::{NodeId as ConsumerNodeId, Tree};
+    use atspi_common::{InterfaceSet, State, StateSet};
+    use std::sync::{Arc, Mutex};
 
     fn tree_with(node: Node) -> Tree {
         let mut window = Node::new(Role::Window);
@@ -2013,5 +2039,95 @@ mod sharex_tests {
         let states = states_of(item);
         assert!(states.contains(State::HasPopup));
         assert!(states.contains(State::Expandable));
+    }
+
+    fn attributes_of(node: Node) -> std::collections::HashMap<&'static str, String> {
+        let tree = tree_with(node);
+        let child = tree.state().root().children().next().unwrap();
+        NodeWrapper(&child).attributes()
+    }
+
+    fn combo(value: Option<&str>) -> Node {
+        let mut node = Node::new(Role::ComboBox);
+        node.set_label("Theme");
+        if let Some(value) = value {
+            node.set_value(value);
+        }
+        node
+    }
+
+    #[test]
+    fn a_combo_box_value_is_its_valuetext() {
+        let attributes = attributes_of(combo(Some("Dark")));
+        assert_eq!(
+            attributes.get("valuetext").map(String::as_str),
+            Some("Dark")
+        );
+        assert!(!attributes_of(combo(Some(""))).contains_key("valuetext"));
+        assert!(!attributes_of(combo(None)).contains_key("valuetext"));
+
+        let mut input = Node::new(Role::TextInput);
+        input.set_value("Dark");
+        assert!(!attributes_of(input).contains_key("valuetext"));
+    }
+
+    struct Recorder(Arc<Mutex<Vec<String>>>);
+
+    impl AdapterCallback for Recorder {
+        fn register_interfaces(&self, _: &Adapter, _: ConsumerNodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &Adapter, _: ConsumerNodeId, _: InterfaceSet) {}
+        fn emit_event(&self, _: &Adapter, event: Event) {
+            if let Event::Object { event, .. } = event {
+                self.0.lock().unwrap().push(format!("{event:?}"));
+            }
+        }
+    }
+
+    struct NoActions;
+    impl ActionHandler for NoActions {
+        fn do_action(&mut self, _: ActionRequest) {}
+    }
+
+    fn combo_update(value: &str) -> TreeUpdate {
+        TreeUpdate {
+            nodes: vec![(NodeId(1), combo(Some(value)))],
+            tree: None,
+            tree_id: TreeId::ROOT,
+            focus: NodeId(0),
+        }
+    }
+
+    #[test]
+    fn a_new_combo_box_value_is_a_selection_change() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![NodeId(1)]);
+        let app_context = AppContext::new(None);
+        let mut adapter = Adapter::new(
+            &app_context,
+            Recorder(events.clone()),
+            TreeUpdate {
+                nodes: vec![(NodeId(0), window), (NodeId(1), combo(Some("Light")))],
+                tree: Some(TreeData::new(NodeId(0))),
+                tree_id: TreeId::ROOT,
+                focus: NodeId(0),
+            },
+            true,
+            WindowBounds::default(),
+            NoActions,
+        );
+        let selection_changes = |events: &Arc<Mutex<Vec<String>>>| {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|e| *e == "SelectionChanged")
+                .count()
+        };
+
+        adapter.update(combo_update("Dark"));
+        assert_eq!(selection_changes(&events), 1);
+        adapter.update(combo_update("Dark"));
+        assert_eq!(selection_changes(&events), 1);
     }
 }
