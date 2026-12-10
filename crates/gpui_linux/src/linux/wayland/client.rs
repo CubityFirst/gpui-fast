@@ -701,7 +701,8 @@ fn wayland_set_size_limit(client: &WaylandClientStatePtr, window: DropWindow, li
     let DropWindow::Wayland(surface) = window else { return false };
     let Some(rc) = client.0.upgrade() else { return false };
     let Ok(state) = rc.try_borrow() else { return false };
-    let window = state.windows.values().find(|w| w.surface().id().as_ptr() as usize == surface).cloned();
+    // By the map's key, the surface's id: borrowing a window to ask for its surface would panic while GPUI holds it.
+    let window = state.windows.iter().find(|(id, _)| id.as_ptr() as usize == surface).map(|(_, w)| w.clone());
     drop(state);
     window.is_some_and(|window| window.set_size_limit(limit))
 }

@@ -936,7 +936,7 @@ impl WaylandWindowStatePtr {
             SizeLimit::Min(size) => state.sharex_min_size = size,
             SizeLimit::Max(size) => state.sharex_max_size = size,
         }
-        let cap = state.renderer.as_ref().map_or(i32::MAX, |r| r.max_texture_size() as i32);
+        let cap = state.renderer.as_ref().map_or(i32::MAX, |r| i32::try_from(r.max_texture_size()).unwrap_or(i32::MAX));
         let (min, max) = protocol_limits(state.sharex_min_size, state.sharex_max_size, cap);
         toplevel.set_min_size(min.0, min.1);
         toplevel.set_max_size(max.0, max.1);
