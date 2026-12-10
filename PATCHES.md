@@ -1,6 +1,6 @@
 # ShareX patches for GPUI Fast
 
-ShareX builds the `sharex` branch: `gpui-fast-linux` 0.1.22+sharex.7 and `gpui-fast` 0.1.22+sharex.1. ShareX-Rust pins
+ShareX builds the `sharex` branch: `gpui-fast-linux` 0.1.22+sharex.8 and `gpui-fast` 0.1.22+sharex.1. ShareX-Rust pins
 a commit of it with the `rev` of the two `[patch.crates-io]` entries in its `Cargo.toml`.
 
 ## At a glance
