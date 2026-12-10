@@ -347,6 +347,17 @@ impl NodeWrapper<'_> {
                 atspi_state.insert(State::Selected);
             }
         }
+        // ShareX patch (ShareX-Rust #1226): AccessKit's expanded and has-popup states, which
+        // combo boxes and submenus set, had no AT-SPI mapping.
+        if let Some(expanded) = state.data().is_expanded() {
+            atspi_state.insert(State::Expandable);
+            if expanded {
+                atspi_state.insert(State::Expanded);
+            }
+        }
+        if state.has_popup().is_some() {
+            atspi_state.insert(State::HasPopup);
+        }
         if state.is_text_input() {
             atspi_state.insert(State::SelectableText);
             atspi_state.insert(match state.is_multiline() {
@@ -1941,4 +1952,66 @@ pub struct CacheNode {
     pub description: String,
     pub role: AtspiRole,
     pub states: StateSet,
+}
+
+// ShareX patch (ShareX-Rust #1226): tests for the states and attributes ShareX added.
+#[cfg(test)]
+mod sharex_tests {
+    use super::NodeWrapper;
+    use accesskit::{HasPopup, Node, NodeId, Role, Tree as TreeData, TreeId, TreeUpdate};
+    use accesskit_consumer::Tree;
+    use atspi_common::{State, StateSet};
+
+    fn tree_with(node: Node) -> Tree {
+        let mut window = Node::new(Role::Window);
+        window.set_children(vec![NodeId(1)]);
+        Tree::new(
+            TreeUpdate {
+                nodes: vec![(NodeId(0), window), (NodeId(1), node)],
+                tree: Some(TreeData::new(NodeId(0))),
+                tree_id: TreeId::ROOT,
+                focus: NodeId(0),
+            },
+            true,
+        )
+    }
+
+    fn states_of(node: Node) -> StateSet {
+        let tree = tree_with(node);
+        let child = tree.state().root().children().next().unwrap();
+        NodeWrapper(&child).state(true)
+    }
+
+    #[test]
+    fn expanded_maps_to_expandable_and_expanded() {
+        let mut open = Node::new(Role::ComboBox);
+        open.set_expanded(true);
+        let states = states_of(open);
+        assert!(states.contains(State::Expandable));
+        assert!(states.contains(State::Expanded));
+
+        let mut closed = Node::new(Role::ComboBox);
+        closed.set_expanded(false);
+        let states = states_of(closed);
+        assert!(states.contains(State::Expandable));
+        assert!(!states.contains(State::Expanded));
+    }
+
+    #[test]
+    fn a_node_without_an_expanded_state_is_not_expandable() {
+        let states = states_of(Node::new(Role::MenuItem));
+        assert!(!states.contains(State::Expandable));
+        assert!(!states.contains(State::Expanded));
+        assert!(!states.contains(State::HasPopup));
+    }
+
+    #[test]
+    fn has_popup_maps_to_has_popup() {
+        let mut item = Node::new(Role::MenuItem);
+        item.set_has_popup(HasPopup::Menu);
+        item.set_expanded(false);
+        let states = states_of(item);
+        assert!(states.contains(State::HasPopup));
+        assert!(states.contains(State::Expandable));
+    }
 }
