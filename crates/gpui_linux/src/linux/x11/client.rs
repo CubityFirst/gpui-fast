@@ -60,6 +60,7 @@ use crate::linux::{
 use crate::linux::{LinuxCommon, LinuxKeyboardLayout, X11Window, modifiers_from_xinput_info};
 use crate::linux::external_drop::{self, DropWindow, ExternalDropEvent}; // ShareX patch: #436
 use crate::linux::file_drag::{self, DragActions, OnEnd}; // ShareX patch: #422
+use crate::linux::pinch_delta; // ShareX patch: #1592
 use super::drag_source::{self, Action, Keys, Out as DragOut, Target as DragTarget, XdndSource}; // ShareX patch: #422
 
 use gpui::{
@@ -181,6 +182,55 @@ pub struct Xdnd {
     extra: Option<(u32, String)>, // ShareX patch: #1255
     /// The handler's type, read, while the extra type is being read. // ShareX patch: #1255
     read: Option<Vec<u8>>, // ShareX patch: #1255
+    /// The files GPUI holds for this drag, to put it back after an earlier drag's late drop. // ShareX patch: #1384
+    files: gpui::ExternalPaths, // ShareX patch: #1384
+}
+
+// ShareX patch: #1384
+/// What the last answer for a drag a newer one has superseded leaves of its drop.
+#[derive(Debug, PartialEq)]
+enum XdndLateDrop {
+    /// Local files, for GPUI.
+    Files(SmallVec<[PathBuf; 2]>),
+    /// The handler's type, and its extra type when that came.
+    Handler {
+        mime_type: String,
+        data: Vec<u8>,
+        extra: Option<(String, Vec<u8>)>,
+    },
+    /// Nothing to drop.
+    Refused,
+}
+
+// ShareX patch: #1384
+/// The most drops kept waiting for their data after a newer drag has started. Each waits [`XDND_DROP_TIMEOUT`] at most.
+const XDND_MAX_SUPERSEDED: usize = 4;
+
+// ShareX patch: #1384
+/// Sets aside `drag`, whose drop still waits for its data, as a newer drag starts. Returns the oldest one set aside
+/// when there are too many, to be refused.
+fn xdnd_supersede(superseded: &mut Vec<Xdnd>, drag: Xdnd) -> Option<Xdnd> {
+    // The newer drag must not ask for its data into the property this drop's answer goes in: keep it for as long as
+    // the drop can wait. One an `INCR` transfer is in is kept for good already.
+    if let Some(time) = drag.requested.filter(|_| drag.incr.is_none()) {
+        xdnd_reserve_property(drag.property, (drag.target, drag.drag_type, time));
+    }
+    superseded.push(drag);
+    (superseded.len() > XDND_MAX_SUPERSEDED).then(|| superseded.remove(0))
+}
+
+// ShareX patch: #1384
+/// The superseded drag whose outstanding request `event` answers.
+fn xdnd_superseded_answer(
+    superseded: &[Xdnd],
+    event: &xproto::SelectionNotifyEvent,
+) -> Option<usize> {
+    superseded.iter().position(|x| {
+        event.requestor == x.target
+            && event.target == x.drag_type
+            && x.requested == Some(event.time)
+            && (event.property == x11rb::NONE || event.property == x.property)
+    })
 }
 
 // ShareX patch: #254
@@ -237,6 +287,41 @@ impl Xdnd {
     /// then a drag the handler may take sends GPUI nothing.
     fn gpui_owns(&self) -> bool {
         !self.external && (self.wanted.is_none() || self.retrieved)
+    }
+
+    // ShareX patch: #1384
+    /// The drop of a superseded drag, from the answer to the request it had out (`None` when refused, unreadable or
+    /// timed out). Nothing more can be asked for: the newer drag's source owns `XdndSelection` now. So a drop missing
+    /// only its extra type goes without it, and one whose file list has no local file is refused, as its handler type
+    /// was never asked for.
+    fn late_drop(&mut self, answer: Option<Vec<u8>>) -> XdndLateDrop {
+        if !self.external {
+            let paths: SmallVec<[PathBuf; 2]> = answer
+                .and_then(|d| String::from_utf8(d).ok())
+                .map(|list| external_drop::local_file_paths(&list).collect())
+                .unwrap_or_default();
+            return if paths.is_empty() {
+                XdndLateDrop::Refused
+            } else {
+                XdndLateDrop::Files(paths)
+            };
+        }
+        let (data, extra) = match (self.read.take(), answer) {
+            (Some(read), answer) => (
+                read,
+                answer
+                    .filter(|d| !d.is_empty())
+                    .and_then(|d| Some((self.extra.clone()?.1, d))),
+            ),
+            (None, Some(data)) => (data, None),
+            (None, None) => return XdndLateDrop::Refused,
+        };
+        let mime_type = self.wanted.clone().map(|w| w.1).unwrap_or_default();
+        XdndLateDrop::Handler {
+            mime_type,
+            data,
+            extra,
+        }
     }
 
     // ShareX patch: #254
@@ -341,6 +426,8 @@ pub struct X11ClientState {
     pub(crate) clipboard: Clipboard,
     pub(crate) clipboard_item: Option<ClipboardItem>,
     pub(crate) xdnd_state: Xdnd,
+    /// Drags whose drop still waited for its data when a newer drag started. // ShareX patch: #1384
+    xdnd_superseded: Vec<Xdnd>, // ShareX patch: #1384
     pub(crate) fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut,
 }
 
@@ -382,6 +469,21 @@ impl X11ClientStatePtr {
             } // ShareX patch: #436
             state.xdnd_state = Xdnd::default(); // ShareX patch: #436
         } // ShareX patch: #436
+        // So are the drops waiting there that a newer drag set aside. // ShareX patch: #1384
+        for x in state
+            .xdnd_superseded
+            .iter()
+            .filter(|x| x.target == x_window)
+        {
+            xdnd_send_finished(
+                &state.xcb_connection,
+                &state.atoms,
+                x.target,
+                x.other_window,
+                false,
+            ); // ShareX patch: #1384
+        } // ShareX patch: #1384
+        state.xdnd_superseded.retain(|x| x.target != x_window); // ShareX patch: #1384
         xdnd_forget_window(x_window); // ShareX patch: #436
         // A drag of files out of the closing window is over: its target hears it left. // ShareX patch: #422
         let drag_closing = state.drag_source.as_ref().is_some_and(|d| d.window == x_window); // ShareX patch: #422
@@ -672,6 +774,7 @@ impl X11Connection {
                 clipboard,
                 clipboard_item: None,
                 xdnd_state: Xdnd::default(),
+                xdnd_superseded: Vec::new(), // ShareX patch: #1384
                 fast_dragged_out: crate::fast::x11_pointer_exit::DraggedOut::default(),
                 drag_source: None, // ShareX patch: #422
             })
@@ -1025,6 +1128,12 @@ impl X11Client {
             || x.requested != Some(event.time)
             || (event.property != x11rb::NONE && event.property != x.property)
         {
+            let superseded = xdnd_superseded_answer(&state.xdnd_superseded, &event)
+                .filter(|_| event.selection == state.atoms.XdndSelection); // ShareX patch: #1384
+            if let Some(index) = superseded {
+                self.xdnd_superseded_reply(state, index, event); // ShareX patch: #1384
+                return Some(()); // ShareX patch: #1384
+            } // ShareX patch: #1384
             xdnd_discard_answer(&state.xcb_connection, event.requestor, event.property);
             return Some(());
         }
@@ -1052,11 +1161,22 @@ impl X11Client {
     /// once the empty part comes the whole data goes on as one answer. Returns false for any other property change.
     fn xdnd_incr_part(&self, event: &xproto::PropertyNotifyEvent) -> bool {
         let mut state = self.0.borrow_mut();
-        let Some((answer, _)) = state.xdnd_state.incr.as_ref() else { return false };
-        let answer = *answer;
-        if event.window != answer.requestor || event.atom != answer.property {
-            return false;
-        }
+        // The current drag's transfer, or a superseded drop's. // ShareX patch: #1384
+        let started = |x: &Xdnd| {
+            x.incr
+                .as_ref()
+                .map(|(answer, _)| *answer)
+                .filter(|a| event.window == a.requestor && event.atom == a.property)
+        }; // ShareX patch: #1384
+        let superseded = state
+            .xdnd_superseded
+            .iter()
+            .position(|x| started(x).is_some()); // ShareX patch: #1384
+        let answer = match superseded {
+            Some(index) => started(&state.xdnd_superseded[index]), // ShareX patch: #1384
+            None => started(&state.xdnd_state),                    // ShareX patch: #1384
+        }; // ShareX patch: #1384
+        let Some(answer) = answer else { return false };
         if event.state != xproto::Property::NEW_VALUE {
             return true;
         }
@@ -1066,8 +1186,7 @@ impl X11Client {
         )
         .log_err();
         let step = match part {
-            Some(part) => state
-                .xdnd_state
+            Some(part) => xdnd_drag(&mut state, superseded) // ShareX patch: #1384
                 .incr
                 .as_mut()
                 .map(|(_, incr)| incr.push_reply(part.format, part.bytes_after, &part.value))
@@ -1087,17 +1206,112 @@ impl X11Client {
                 None
             }
         };
-        state.xdnd_state.incr = None;
+        xdnd_drag(&mut state, superseded).incr = None; // ShareX patch: #1384
         // The transfer is over, so the property is free again, unless it was given up and the source may still write.
         if data.is_some() {
             xdnd_release_property(answer.property);
         }
+        if let Some(index) = superseded {
+            self.xdnd_finish_superseded(state, index, data); // ShareX patch: #1384
+            return true; // ShareX patch: #1384
+        } // ShareX patch: #1384
         drop(state);
         if let Some(window) = self.get_window(answer.requestor) {
             let state = self.0.borrow_mut();
             self.xdnd_data(state, window, answer, data);
         }
         true
+    }
+
+    // ShareX patch: #1384
+    /// The answer to a superseded drag's request came.
+    fn xdnd_superseded_reply(
+        &self,
+        mut state: std::cell::RefMut<'_, X11ClientState>,
+        index: usize,
+        event: xproto::SelectionNotifyEvent,
+    ) {
+        let data = if event.property == x11rb::NONE {
+            None
+        } else {
+            match xdnd_read_data(&state.xcb_connection, event.requestor, event.property) {
+                XdndData::Read(data) => Some(data),
+                XdndData::Missing => None,
+                XdndData::Incr => {
+                    xdnd_keep_property(event.property, event.requestor);
+                    state.xdnd_superseded[index].incr = Some((event, XdndIncr::default()));
+                    check_reply(
+                        || "Failed to delete the drag's data",
+                        state
+                            .xcb_connection
+                            .delete_property(event.requestor, event.property),
+                    )
+                    .log_err();
+                    return;
+                }
+            }
+        };
+        self.xdnd_finish_superseded(state, index, data);
+    }
+
+    // ShareX patch: #1384
+    /// Ends a superseded drag's drop with what its last request brought: the drag's source is answered, and the drop
+    /// goes to GPUI or the handler without disturbing the newer drag.
+    fn xdnd_finish_superseded(
+        &self,
+        mut state: std::cell::RefMut<'_, X11ClientState>,
+        index: usize,
+        data: Option<Vec<u8>>,
+    ) {
+        let mut x = state.xdnd_superseded.remove(index);
+        let late = x.late_drop(data);
+        let accepted = late != XdndLateDrop::Refused;
+        xdnd_send_finished(
+            &state.xcb_connection,
+            &state.atoms,
+            x.target,
+            x.other_window,
+            accepted,
+        );
+        // The files GPUI already holds for the newer drag.
+        let newer = &state.xdnd_state;
+        let newer = (newer.other_window != x11rb::NONE && newer.gpui_owns() && newer.retrieved)
+            .then(|| (newer.target, newer.position, newer.files.clone()));
+        drop(state);
+        let Some(position) = x.pending_drop else {
+            return;
+        };
+        match late {
+            XdndLateDrop::Handler {
+                mime_type,
+                data,
+                extra,
+            } => {
+                external_drop::emit(
+                    DropWindow::X11(x.target),
+                    ExternalDropEvent::LateDrop {
+                        position,
+                        mime_type,
+                        data,
+                        extra,
+                    },
+                );
+            }
+            XdndLateDrop::Files(paths) => {
+                let Some(window) = self.get_window(x.target) else {
+                    return;
+                };
+                let newer = newer
+                    .and_then(|(w, position, files)| Some((self.get_window(w)?, position, files)));
+                let old = (window, position, gpui::ExternalPaths(paths));
+                external_drop::late_file_drop(old, newer, |window, event| {
+                    window.handle_input(PlatformInput::FileDrop(event))
+                });
+            }
+            XdndLateDrop::Refused => {
+                log::warn!("an earlier drag's data didn't come: its drop is refused")
+            }
+        }
     }
 
     // ShareX patch: #436, #254 (split out of `xdnd_handler_reply`, so an `INCR` answer comes here once complete)
@@ -1147,6 +1361,7 @@ impl X11Client {
             // Local files go to GPUI, with a drop that waited for them.
             let paths: SmallVec<[_; 2]> = external_drop::local_file_paths(&file_list).collect(); // ShareX patch: #436, #254
             state.xdnd_state.retrieved = true;
+            state.xdnd_state.files = gpui::ExternalPaths(paths.clone()); // ShareX patch: #1384
             if pending_drop.is_some() {
                 let x = &state.xdnd_state;
                 xdnd_send_finished(&state.xcb_connection, &state.atoms, x.target, x.other_window, !paths.is_empty()); // ShareX patch: #254
@@ -1532,14 +1747,24 @@ impl X11Client {
                 }
 
                 if event.type_ == state.atoms.XdndEnter {
-                    // An earlier drag that never left is over, and the new one starts afresh: a drop still waiting for // ShareX patch: #436
-                    // its data is refused, and the handler hears its drag left. // ShareX patch: #436
+                    // An earlier drag that never left is over, and the new one starts afresh: the handler hears its drag // ShareX patch: #436
+                    // left. A drop still waiting for its data is set aside, and delivered when the data comes. // ShareX patch: #1384
                     let mut exited = None; // ShareX patch: #436
                     let mut gpui_exited = None; // ShareX patch: #254
+                    if state.xdnd_state.pending_drop.is_some() {
+                        let waiting = std::mem::take(&mut state.xdnd_state); // ShareX patch: #1384
+                        if let Some(x) = xdnd_supersede(&mut state.xdnd_superseded, waiting) {
+                            xdnd_send_finished(
+                                &state.xcb_connection,
+                                &state.atoms,
+                                x.target,
+                                x.other_window,
+                                false,
+                            ); // ShareX patch: #1384
+                        } // ShareX patch: #1384
+                    } // ShareX patch: #1384
                     let x = &state.xdnd_state; // ShareX patch: #436
-                    if x.pending_drop.is_some() { // ShareX patch: #436
-                        xdnd_send_finished(&state.xcb_connection, &state.atoms, x.target, x.other_window, false); // ShareX patch: #436
-                    } else if x.external && x.entered { // ShareX patch: #436
+                    if x.external && x.entered { // ShareX patch: #436
                         exited = Some(DropWindow::X11(x.target)); // ShareX patch: #436
                     } else if x.other_window != x11rb::NONE && x.gpui_owns() && x.retrieved { // ShareX patch: #254
                         // GPUI holds the files of a drag that never left: it hears that drag is over, or the new // ShareX patch: #254
@@ -2179,7 +2404,7 @@ impl X11Client {
                 // scale is in FP16.16 format: divide by 65536 to get the float value
                 let new_absolute_scale = event.scale as f32 / 65536.0;
                 let previous_scale = state.pinch_scale;
-                let zoom_delta = new_absolute_scale - previous_scale;
+                let zoom_delta = pinch_delta(previous_scale, new_absolute_scale); // ShareX patch: #1592
                 state.pinch_scale = new_absolute_scale;
                 drop(state);
                 window.handle_input(PlatformInput::Pinch(gpui::PinchEvent {
@@ -3112,6 +3337,15 @@ fn xdnd_get_supported_atom(
     0
 }
 
+// ShareX patch: #1384
+/// The current drag, or the superseded one at `superseded`.
+fn xdnd_drag(state: &mut X11ClientState, superseded: Option<usize>) -> &mut Xdnd {
+    match superseded {
+        Some(index) => &mut state.xdnd_superseded[index],
+        None => &mut state.xdnd_state,
+    }
+}
+
 // ShareX patch: #436
 /// A drag the external drop handler may take whose data didn't come: a drop waiting for it is refused, and a drag
 /// still over the window is taken by no one (its drop is refused).
@@ -3160,6 +3394,12 @@ fn xdnd_refuse_later(state: &X11ClientState) {
         .insert_source(calloop::timer::Timer::from_duration(XDND_DROP_TIMEOUT), move |_, (), _| {
             if let Some(client) = this.get_client() {
                 let mut state = client.0.borrow_mut();
+                // Set aside by a newer drag: it is taken with what has come, or refused. // ShareX patch: #1384
+                let waits = |x: &Xdnd| x.other_window == source && x.requested == requested; // ShareX patch: #1384
+                if let Some(index) = state.xdnd_superseded.iter().position(waits) { // ShareX patch: #1384
+                    client.xdnd_finish_superseded(state, index, None); // ShareX patch: #1384
+                    return calloop::timer::TimeoutAction::Drop; // ShareX patch: #1384
+                } // ShareX patch: #1384
                 let x = &state.xdnd_state;
                 if x.pending_drop.is_some() && x.other_window == source && x.requested == requested {
                     // ShareX patch: #1255: only the extra type is missing: the drop takes the handler's type alone.
@@ -4322,7 +4562,136 @@ mod tests {
         assert_eq!(incr.push_reply(0, 0, b""), XdndIncrStep::Done(b"ok".to_vec()));
     }
 
+    // ShareX patch: #1384
+    fn dropped_drag(source: u32, time: u32, property: u32) -> Xdnd {
+        Xdnd {
+            other_window: source,
+            target: 7,
+            drag_type: 50,
+            requested: Some(time),
+            property,
+            pending_drop: Some(Point::default()),
+            ..Xdnd::default()
+        }
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn a_superseded_drop_is_still_answered_by_its_own_request() {
+        let mut superseded = Vec::new();
+        assert!(xdnd_supersede(&mut superseded, dropped_drag(1, 1000, 901)).is_none());
+        assert!(xdnd_supersede(&mut superseded, dropped_drag(2, 2000, 902)).is_none());
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(7, 50, 1000, 901)),
+            Some(0)
+        );
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(7, 50, 2000, 902)),
+            Some(1)
+        );
+        // A refusal counts too; an answer for another window, request or property doesn't.
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(7, 50, 2000, x11rb::NONE)),
+            Some(1)
+        );
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(8, 50, 1000, 901)),
+            None
+        );
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(7, 50, 3000, 901)),
+            None
+        );
+        assert_eq!(
+            xdnd_superseded_answer(&superseded, &answer(7, 50, 1000, 902)),
+            None
+        );
+        // Past the cap the oldest is given back, to be refused.
+        for source in 3..=XDND_MAX_SUPERSEDED as u32 {
+            assert!(
+                xdnd_supersede(
+                    &mut superseded,
+                    dropped_drag(source, source * 1000, 900 + source)
+                )
+                .is_none()
+            );
+        }
+        let oldest = xdnd_supersede(&mut superseded, dropped_drag(9, 9000, 909));
+        assert_eq!(oldest.map(|x| x.other_window), Some(1));
+        assert_eq!(superseded.len(), XDND_MAX_SUPERSEDED);
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn a_superseded_drop_goes_with_what_it_asked_for() {
+        let files =
+            |list: &str| dropped_drag(1, 1000, 901).late_drop(Some(list.as_bytes().to_vec()));
+        assert_eq!(
+            files("file:///tmp/a.png\r\n"),
+            XdndLateDrop::Files([PathBuf::from("/tmp/a.png")].into_iter().collect())
+        );
+        // A link: its handler type can't be asked for any more.
+        assert_eq!(files("https://example.com/\r\n"), XdndLateDrop::Refused);
+        assert_eq!(
+            dropped_drag(1, 1000, 901).late_drop(None),
+            XdndLateDrop::Refused
+        );
+
+        let handler = || Xdnd {
+            external: true,
+            wanted: Some((50, "text/x-moz-url".into())),
+            extra: Some((51, "image/png".into())),
+            ..dropped_drag(1, 1000, 901)
+        };
+        let dropped = |extra| XdndLateDrop::Handler {
+            mime_type: "text/x-moz-url".into(),
+            data: b"link".to_vec(),
+            extra,
+        };
+        // The extra type wasn't asked for yet: it goes without.
+        assert_eq!(handler().late_drop(Some(b"link".to_vec())), dropped(None));
+        assert_eq!(handler().late_drop(None), XdndLateDrop::Refused);
+        // It was: its answer comes with the drop, and a refusal or a timeout doesn't lose the drop.
+        let reading_extra = || Xdnd {
+            read: Some(b"link".to_vec()),
+            drag_type: 51,
+            ..handler()
+        };
+        assert_eq!(
+            reading_extra().late_drop(Some(b"png".to_vec())),
+            dropped(Some(("image/png".into(), b"png".to_vec())))
+        );
+        assert_eq!(reading_extra().late_drop(None), dropped(None));
+    }
+
     // ShareX patch: #436
+    // ShareX patch: #1384
+    #[test]
+    fn a_superseded_drop_keeps_its_property_from_the_newer_drag() {
+        // The request is nearly as old as a reservation lasts, as one made long before a slow drop is.
+        let made = Instant::now() - XDND_DROP_TIMEOUT + Duration::from_secs(1);
+        XDND_PROPERTIES.with_borrow_mut(|p| {
+            *p = vec![XdndProperty {
+                atom: 901,
+                waiting: Some((50, 7, 1000)),
+                since: Some(made),
+            }];
+        });
+        let drop = Xdnd {
+            target: 50,
+            drag_type: 7,
+            requested: Some(1000),
+            property: 901,
+            ..Default::default()
+        };
+        xdnd_supersede(&mut Vec::new(), drop);
+        let later = made + XDND_DROP_TIMEOUT;
+        XDND_PROPERTIES.with_borrow_mut(|p| {
+            assert_eq!(xdnd_select_property(p, later), None);
+            p.clear();
+        });
+    }
+
     #[test]
     fn xdnd_properties_expire_after_timeout_and_respect_cap() {
         let start = Instant::now();

@@ -86,6 +86,7 @@ use super::{
 };
 
 use crate::linux::external_drop::{self, DropWindow, ExternalDropEvent}; // ShareX patch: #436
+use crate::linux::pinch_delta; // ShareX patch: #1592
 use crate::linux::{
     DOUBLE_CLICK_INTERVAL, LinuxCommon, LinuxKeyboardLayout, PIPE_READ_TIMEOUT, SCROLL_LINES,
     capslock_from_xkb, cursor_style_to_icon_names, get_xkb_compose_state, is_within_click_distance,
@@ -424,6 +425,10 @@ pub(crate) struct WaylandClientState {
     ime_enabled: Option<bool>,
 }
 
+// ShareX patch: #1384
+/// What a read of a drag for the external drop handler gives: its type's data, and its extra type with its data.
+type ExternalData = (Vec<u8>, Option<(String, Vec<u8>)>);
+
 struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowStatePtr> {
     data_offer: Option<DataOffer>,
     window: Option<Window>,
@@ -435,6 +440,8 @@ struct DragState<DataOffer = wl_data_offer::WlDataOffer, Window = WaylandWindowS
     reading: Option<ExternalRead<DataOffer, Window>>, // ShareX patch: #436
     /// A drag whose file list GPUI waits for: where the pointer is, and where it was dropped once it was. // ShareX patch: #254
     file_read: Option<FileRead>, // ShareX patch: #254
+    /// The files of the drag GPUI holds, to put it back after an earlier drag's late drop. // ShareX patch: #1384
+    files: gpui::ExternalPaths, // ShareX patch: #1384
 }
 
 // ShareX patch: #254
@@ -549,10 +556,89 @@ where
         self.window = Some(window.clone());
         self.position = position;
         self.external = false; // ShareX patch: #436
+        self.files = paths.clone(); // ShareX patch: #1384
         Some((
             window,
             PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }),
         ))
+    }
+
+    // ShareX patch: #1384
+    /// The drag GPUI holds, with where it is and its files: what a late drop of an earlier drag has to put back.
+    fn gpui_drag(&self) -> Option<(Window, Point<Pixels>, gpui::ExternalPaths)> {
+        let window = self.window.clone().filter(|_| !self.external)?;
+        Some((window, self.position, self.files.clone()))
+    }
+
+    // ShareX patch: #436, #1384
+    /// Ends the read of a drag for the external drop handler, with the data it gave and its extra type (`None` when it
+    /// failed), and returns the events for the handler. The offer is destroyed, or kept as the drag over its window.
+    fn complete_external_read(
+        &mut self,
+        generation: u64,
+        read: ExternalRead<DataOffer, Window>,
+        data: Option<ExternalData>,
+        drop_window: impl Fn(&Window) -> DropWindow,
+    ) -> Vec<ExternalDropEvent> {
+        // The drag still over the window, with where the pointer is now. A newer drag's read is left alone.
+        let is_current = self.is_uri_read_current(generation);
+        let current = if is_current {
+            self.reading.take()
+        } else {
+            None
+        };
+        // A newer drag the handler already took over the same window. One over another window, or one GPUI holds,
+        // doesn't count: the handler's drag over this window is then this one.
+        let newer_drag = !is_current
+            && self.external
+            && self
+                .window
+                .as_ref()
+                .is_some_and(|w| drop_window(w) == drop_window(&read.window));
+        let mime_type = read.mime_type;
+        match (data, read.dropped.get(), current) {
+            // Dropped while it was read: the drop is taken now, even if the drag has left since.
+            (Some((data, extra)), Some(position), _) => {
+                read.offer.finish();
+                read.offer.destroy();
+                if newer_drag {
+                    vec![ExternalDropEvent::LateDrop {
+                        position,
+                        mime_type,
+                        data,
+                        extra,
+                    }]
+                } else {
+                    vec![
+                        ExternalDropEvent::Entered {
+                            position,
+                            mime_type,
+                            data,
+                            extra,
+                        },
+                        ExternalDropEvent::Dropped { position },
+                    ]
+                }
+            }
+            (Some((data, extra)), None, Some(current)) => {
+                let position = current.position;
+                self.data_offer = Some(read.offer);
+                self.window = Some(read.window);
+                self.position = position;
+                self.external = true;
+                vec![ExternalDropEvent::Entered {
+                    position,
+                    mime_type,
+                    data,
+                    extra,
+                }]
+            }
+            // The read failed, or the drag left before it was dropped.
+            _ => {
+                read.offer.destroy();
+                Vec::new()
+            }
+        }
     }
 }
 
@@ -617,36 +703,16 @@ fn read_external_drag(this: &WaylandClientStatePtr, state: &mut WaylandClientSta
                 read.offer.destroy();
                 return;
             };
-            let mut state = client.borrow_mut();
-            // The drag still over the window, with where the pointer is now. A newer drag's read is left alone.
-            let is_current = state.drag.is_uri_read_current(generation);
-            let current = if is_current { state.drag.reading.take() } else { None };
+            let data = data.ok().map(|data| (data, extra));
             let window = drop_window(&read.window);
-            // A newer drag the handler already took over the same window, whose text a late drop must not disturb.
-            // One over another window, or one GPUI holds, doesn't stop it.
-            let newer_drag = !is_current
-                && state.drag.external
-                && state.drag.window.as_ref().is_some_and(|w| drop_window(w) == window);
-            match (data, read.dropped.get(), current) {
-                // Dropped while it was read: the drop is taken now, even if the drag has left since.
-                (Ok(data), Some(position), _) if !newer_drag => {
-                    read.offer.finish();
-                    read.offer.destroy();
-                    drop(state);
-                    external_drop::emit(window, ExternalDropEvent::Entered { position, mime_type: read.mime_type, data, extra }); // ShareX patch: #1255 (extra)
-                    external_drop::emit(window, ExternalDropEvent::Dropped { position });
-                }
-                (Ok(data), None, Some(current)) => {
-                    let position = current.position;
-                    state.drag.data_offer = Some(read.offer);
-                    state.drag.window = Some(read.window);
-                    state.drag.position = position;
-                    state.drag.external = true;
-                    drop(state);
-                    external_drop::emit(window, ExternalDropEvent::Entered { position, mime_type: read.mime_type, data, extra }); // ShareX patch: #1255 (extra)
-                }
-                // The read failed, the drag left before it was dropped, or a newer drag is under way.
-                _ => read.offer.destroy(),
+            let events = client.borrow_mut().drag.complete_external_read(
+                generation,
+                read,
+                data,
+                drop_window,
+            ); // ShareX patch: #1384
+            for event in events {
+                external_drop::emit(window, event);
             }
         })
         .detach();
@@ -1308,6 +1374,7 @@ impl WaylandConnection {
                 external: false, // ShareX patch: #436
                 reading: None, // ShareX patch: #436
                 file_read: None, // ShareX patch: #254
+                files: Default::default(), // ShareX patch: #1384
             },
             external_drag: None,
             click: ClickState {
@@ -3036,7 +3103,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
             zwp_pointer_gesture_pinch_v1::Event::Update { time: _, scale, .. } => {
                 let new_absolute_scale = scale as f32;
                 let previous_scale = state.pinch_scale;
-                let zoom_delta = new_absolute_scale - previous_scale;
+                let zoom_delta = pinch_delta(previous_scale, new_absolute_scale); // ShareX patch: #1592
                 state.pinch_scale = new_absolute_scale;
 
                 let input = PlatformInput::Pinch(PinchEvent {
@@ -3268,20 +3335,17 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 if current { // ShareX patch: #436
                                     state.drag.reading = None; // ShareX patch: #436
                                 } // ShareX patch: #436
-                                // Files dropped while they were read: GPUI gets the drop now, unless GPUI already // ShareX patch: #436
-                                // holds a newer drag (GPUI has one drag for all its windows). // ShareX patch: #436
+                                // Files dropped while they were read: GPUI gets the drop now, around a newer // ShareX patch: #436, #1384
+                                // drag it already holds. // ShareX patch: #1384
                                 if let Some(position) = read.dropped.get() { // ShareX patch: #436
-                                    let newer_drag = !current && state.drag.window.is_some() && !state.drag.external; // ShareX patch: #436
+                                    let newer = state.drag.gpui_drag().filter(|_| !current); // ShareX patch: #1384
                                     drop(state); // ShareX patch: #436
-                                    if newer_drag { // ShareX patch: #436
-                                        read.offer.destroy(); // ShareX patch: #436
-                                        return; // ShareX patch: #436
-                                    } // ShareX patch: #436
                                     read.offer.finish(); // ShareX patch: #436
                                     read.offer.destroy(); // ShareX patch: #436
-                                    let paths = gpui::ExternalPaths(paths); // ShareX patch: #436
-                                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths })); // ShareX patch: #436
-                                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position })); // ShareX patch: #436
+                                    let old = (drag_window, position, gpui::ExternalPaths(paths)); // ShareX patch: #1384
+                                    external_drop::late_file_drop(old, newer, |window, event| {
+                                        window.handle_input(PlatformInput::FileDrop(event))
+                                    }); // ShareX patch: #1384
                                     return; // ShareX patch: #436
                                 } // ShareX patch: #436
                             } // ShareX patch: #436
@@ -3296,23 +3360,19 @@ impl Dispatch<wl_data_device::WlDataDevice, ()> for WaylandClientStatePtr {
                                 return;
                             };
                             let mut state = client.borrow_mut();
-                            // ShareX patch: #254: dropped while the list was read. GPUI gets the drag and its drop now,
-                            // unless it already holds a newer one (GPUI has one drag for all its windows).
+                            // ShareX patch: #254, #1384: dropped while the list was read. GPUI gets the drag and its drop
+                            // now, around a newer drag it already holds.
                             if let Some(position) = file_dropped.get() {
-                                if state.drag.is_uri_read_current(uri_read_generation) {
+                                let current = state.drag.is_uri_read_current(uri_read_generation);
+                                if current {
                                     state.drag.file_read = None;
                                 }
-                                let newer_drag = state.drag.window.is_some();
+                                let newer = state.drag.gpui_drag().filter(|_| !current); // ShareX patch: #1384
                                 drop(state);
-                                if !newer_drag {
-                                    data_offer.finish();
-                                }
+                                data_offer.finish();
                                 data_offer.destroy();
-                                if !newer_drag {
-                                    let paths = gpui::ExternalPaths(paths);
-                                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Entered { position, paths }));
-                                    drag_window.handle_input(PlatformInput::FileDrop(FileDropEvent::Submit { position }));
-                                }
+                                let old = (drag_window, position, gpui::ExternalPaths(paths)); // ShareX patch: #1384
+                                external_drop::late_file_drop(old, newer, |window, event| window.handle_input(PlatformInput::FileDrop(event))); // ShareX patch: #1384
                                 return;
                             }
                             if state.drag.is_uri_read_current(uri_read_generation) { // ShareX patch: #254
@@ -3666,7 +3726,34 @@ mod tests {
             external: false, // ShareX patch: #436
             reading: None, // ShareX patch: #436
             file_read: None, // ShareX patch: #254
+            files: Default::default(), // ShareX patch: #1384
         }
+    }
+
+    // ShareX patch: #1384
+    /// A drag for the handler over `window`, its data still being read: the read's generation and what it reads for.
+    fn begin_external_read(
+        drag: &mut DragState<FakeDataOffer, &'static str>,
+        name: &'static str,
+        window: &'static str,
+    ) -> (u64, ExternalRead<FakeDataOffer, &'static str>) {
+        let generation = drag.begin_uri_read();
+        let read = ExternalRead {
+            offer: FakeDataOffer::new(name),
+            window,
+            serial: 0,
+            mime_type: "text/plain".into(),
+            extra_type: None,
+            position: Point::default(),
+            dropped: Rc::new(Cell::new(None)),
+        };
+        drag.reading = Some(read.clone());
+        (generation, read)
+    }
+
+    // ShareX patch: #1384
+    fn test_drop_window(window: &&'static str) -> DropWindow {
+        DropWindow::Wayland(window.len())
     }
 
     fn complete_drag_uri_read(
@@ -3758,6 +3845,92 @@ mod tests {
         assert!(!data_offer_b.destroyed.get());
         assert_eq!(drag.data_offer.as_ref().map(|offer| offer.name), Some("B"));
         assert_eq!(drag.window, Some("window B"));
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn a_late_external_drop_is_delivered_and_leaves_the_newer_drag_alone() {
+        let mut drag = drag_state();
+        let position = point(px(3.0), px(4.0));
+        let (generation_a, read_a) = begin_external_read(&mut drag, "A", "window");
+        // Dropped before its data, then the `Leave` that follows a drop, then a newer drag over the same window.
+        read_a.dropped.set(Some(position));
+        drag.reading = None;
+        drag.handle_leave();
+        let (generation_b, read_b) = begin_external_read(&mut drag, "B", "window");
+        let entered_b = drag.complete_external_read(
+            generation_b,
+            read_b.clone(),
+            Some((b"b".to_vec(), None)),
+            test_drop_window,
+        );
+        assert!(
+            matches!(&entered_b[..], [ExternalDropEvent::Entered { data, .. }] if data == b"b")
+        );
+
+        let late = drag.complete_external_read(
+            generation_a,
+            read_a.clone(),
+            Some((b"a".to_vec(), None)),
+            test_drop_window,
+        );
+        assert_eq!(
+            late,
+            [ExternalDropEvent::LateDrop {
+                position,
+                mime_type: "text/plain".into(),
+                data: b"a".to_vec(),
+                extra: None
+            }]
+        );
+        assert!(read_a.offer.finished.get() && read_a.offer.destroyed.get());
+        // The newer drag is as it was.
+        assert!(!read_b.offer.finished.get() && !read_b.offer.destroyed.get());
+        assert_eq!(drag.data_offer.as_ref().map(|offer| offer.name), Some("B"));
+        assert_eq!(drag.window, Some("window"));
+        assert!(drag.external);
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn a_late_external_drop_before_the_newer_drags_data_comes_whole() {
+        let mut drag = drag_state();
+        let (generation_a, read_a) = begin_external_read(&mut drag, "A", "window");
+        read_a.dropped.set(Some(Point::default()));
+        let (_, read_b) = begin_external_read(&mut drag, "B", "window");
+
+        let events = drag.complete_external_read(
+            generation_a,
+            read_a.clone(),
+            Some((b"a".to_vec(), None)),
+            test_drop_window,
+        );
+        assert!(matches!(
+            &events[..],
+            [
+                ExternalDropEvent::Entered { .. },
+                ExternalDropEvent::Dropped { .. }
+            ]
+        ));
+        assert!(read_a.offer.finished.get());
+        assert_eq!(drag.reading.as_ref().map(|read| read.offer.name), Some("B"));
+        assert!(!read_b.offer.destroyed.get());
+    }
+
+    // ShareX patch: #1384
+    #[test]
+    fn only_a_gpui_drag_is_put_back_after_a_late_file_drop() {
+        let mut drag = drag_state();
+        assert!(drag.gpui_drag().is_none());
+        let generation = drag.begin_uri_read();
+        complete_drag_uri_read(&mut drag, generation, FakeDataOffer::new("B"), "window B");
+        let (window, _, files) = drag.gpui_drag().expect("GPUI holds the drag");
+        assert_eq!(
+            (window, files.paths()),
+            ("window B", &[PathBuf::from("/tmp/file")][..])
+        );
+        drag.external = true;
+        assert!(drag.gpui_drag().is_none());
     }
 
     #[derive(Default)]
