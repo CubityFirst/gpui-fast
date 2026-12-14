@@ -9,10 +9,10 @@ use crate::{
     StrikethroughStyle, TextLayout, TextLayoutInner, TextOverflow, TextRun, TextStyle,
     TruncateFrom, UnderlineStyle, WhiteSpace, Window, WindowTextSystem, WrappedLine,
 };
+use gpui_scheduler::Instant;
 use gpui_util::ResultExt as _;
 use gpui_util::collections::{FxHashMap, FxHasher};
 use parking_lot::Mutex;
-use scheduler::Instant;
 use smallvec::SmallVec;
 use std::{
     any::Any,
@@ -1144,10 +1144,7 @@ fn resolve_font_uncached(text_system: &crate::TextSystem, font: &crate::Font) ->
             ..fallback.clone()
         };
         if let Some(font_id) = cached_font_id(text_system, &as_asked, font, &mut font_error) {
-            // ShareX patch (ShareX-Rust #1853)
-            if let Some(error) = font_error
-                && crate::text_system::should_warn_missing_font(font)
-            {
+            if let Some(error) = font_error {
                 log::warn!("failed to load font {font:?}: {error:#}");
             }
             text_system.font_ids_by_font.write().insert(
