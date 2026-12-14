@@ -40,7 +40,9 @@ use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSUInteger};
 use parking_lot::Mutex;
 
 use crate::{
-    fast::anchored_popup::{Observer, observe, parent_rect_in_screen, screen_areas, to_cocoa},
+    fast::anchored_popup::{
+        Observer, observe, parent_rect_in_screen, popup_level, screen_areas, to_cocoa,
+    },
     renderer,
     window::{MacWindow, MacWindowState, get_window_state},
 };
@@ -255,17 +257,19 @@ fn any_shown() -> bool {
     HOSTS.with_borrow(|hosts| hosts.values().any(|host| !host.shown.is_empty()))
 }
 
-/// Makes `panel` a child window of `attach_to`, above it, at the level of
-/// window `parent`.
+/// Makes `panel` a child window of `attach_to`, above it, at pop-up menu
+/// level or the level of `parent`, whichever is higher.
 unsafe fn attach(panel: &mut Panel, parent: *mut AnyObject, attach_to: *mut AnyObject) {
     unsafe {
-        let level: NSInteger = msg_send![parent, level];
-        let _: () = msg_send![&*panel.panel, setLevel: level];
         let _: () = msg_send![
             attach_to,
             addChildWindow: &*panel.panel,
             ordered: NSWindowOrderingMode::Above
         ];
+        // ShareX patch (ShareX-Rust #1908): set level after addChildWindow, as
+        // AppKit can reset a child window's level to its parent's on attach.
+        let parent_level: NSInteger = msg_send![parent, level];
+        let _: () = msg_send![&*panel.panel, setLevel: popup_level(parent_level)];
         let _: () = msg_send![&*panel.panel, orderFront: ptr::null_mut::<AnyObject>()];
     }
     panel.attached_to = attach_to;
