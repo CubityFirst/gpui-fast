@@ -1,10 +1,10 @@
 # ShareX patches for GPUI Fast
 
-ShareX builds the `sharex` branch (rebased onto upstream `v0.1.23`, [`ed8ed0b`](https://github.com/ShareX/gpui-fast/commit/ed8ed0b)): `gpui-fast` `0.1.23+sharex.1`, `gpui-fast-linux` `0.1.23+sharex.1`, `gpui-fast-macos` `0.1.23+sharex.1`, and AccessKit's `accesskit_atspi_common` `0.21.2+sharex.1`. `ShareX-Rust` pins a commit of it with the `rev` of those four `[patch.crates-io]` entries in its `Cargo.toml`. (`gpui-fast-windows` and `gpui-fast-apple` are no longer patched under `sharex/`, because GPUI Fast `0.1.23` ships all of ShareX's Windows and Apple fixes upstream.)
+ShareX builds the `sharex` branch (rebased onto upstream `v0.1.23`, [`ed8ed0b`](https://github.com/ShareX/gpui-fast/commit/ed8ed0b)): `gpui-fast` `0.1.23+sharex.1`, `gpui-fast-linux` `0.1.23+sharex.1`, `gpui-fast-windows` `0.1.23+sharex.1`, `gpui-fast-macos` `0.1.23+sharex.1`, and AccessKit's `accesskit_atspi_common` `0.21.2+sharex.1`. `ShareX-Rust` pins a commit of it with the `rev` of those five `[patch.crates-io]` entries in its `Cargo.toml`. (`gpui-fast-apple` is no longer patched under `sharex/`, because GPUI Fast `0.1.23` ships all of ShareX's Apple fixes upstream. GPUI Fast `0.1.23` shipped ShareX's earlier Windows fixes too; `gpui-fast-windows` is packaged again for patch 23.)
 
 ## At a glance
 
-Seventeen carried patches (12 Linux, 1 Core, 2 macOS on top of upstream `v0.1.23`, and 2 AT-SPI on top of AccessKit `accesskit_atspi_common` `0.21.2`), plus five `v0.1.22` patches dropped because `v0.1.23` upstreamed them.
+Eighteen carried patches (12 Linux, 1 Core, 1 Windows, 2 macOS on top of upstream `v0.1.23`, and 2 AT-SPI on top of AccessKit `accesskit_atspi_common` `0.21.2`), plus five `v0.1.22` patches dropped because `v0.1.23` upstreamed them.
 
 | # | Where | What was wrong | ShareX-Rust issue | Commits | Upstream |
 |---|---|---|---|---|---|
@@ -25,8 +25,9 @@ Seventeen carried patches (12 Linux, 1 Core, 2 macOS on top of upstream `v0.1.23
 | 18 | All (core) | Resolving GPUI Kit's sentinel uninstalled font spammed `failed to load font` warnings | #1853 | [`0eb0f2a`](https://github.com/ShareX/gpui-fast/commit/0eb0f2a) | Not proposed: GPUI Kit sentinel-specific |
 | 21 | macOS | Popup and menu panels opened at the parent window's level instead of pop-up menu level (101), so floating windows covered them | #1908 | [`2673828`](https://github.com/ShareX/gpui-fast/commit/2673828) | Not proposed yet |
 | 22 | macOS | A stale mouse move could displace the native file drag target | #1921 | [`8625f64`](https://github.com/ShareX/gpui-fast/commit/8625f64) | Not proposed yet |
+| 23 | Windows | A window that asked for a frame while hidden, minimized or cloaked was never drawn again, so clicks, menus and typing showed no change | none (reported 2026-12-14, after the `v0.1.23` upgrade) | [`c9abb0c`](https://github.com/ShareX/gpui-fast/commit/c9abb0c) | Not reported yet: comes from syncing upstream GPUI's #358 into GPUI Fast's on-demand frame worker |
 
-Not patches: [`69fbd15`](https://github.com/ShareX/gpui-fast/commit/69fbd15) (rebase onto upstream `v0.1.23`), [`7afa563`](https://github.com/ShareX/gpui-fast/commit/7afa563) and [`dc78034`](https://github.com/ShareX/gpui-fast/commit/dc78034) only package, lock, or configure standalone test dev-dependencies for the `sharex/` crates.
+Not patches: [`69fbd15`](https://github.com/ShareX/gpui-fast/commit/69fbd15) (rebase onto upstream `v0.1.23`), [`7afa563`](https://github.com/ShareX/gpui-fast/commit/7afa563), [`dc78034`](https://github.com/ShareX/gpui-fast/commit/dc78034) and [`75ddc89`](https://github.com/ShareX/gpui-fast/commit/75ddc89) only package, lock, or configure standalone test dev-dependencies for the `sharex/` crates.
 
 ### Upstreamed in GPUI Fast `v0.1.23` (dropped from the fork)
 
@@ -42,11 +43,13 @@ To check this list against the branch: `git log --no-merges ed8ed0b..sharex`. A 
 
 ## How the branch is built
 
-The branch `sharex` is `ShareX/gpui-fast` at upstream `v0.1.23` (`ed8ed0b`, recorded by merge base `69fbd15`) plus the carried patches below, in `crates/gpui`, `crates/gpui_platform_linux`, `crates/gpui_platform_macos`, and `sharex/accesskit_atspi_common`. Upstream `v0.1.23` renamed the platform crates from `gpui_linux` and `gpui_macos` to `gpui_platform_linux` and `gpui_platform_macos`.
+The branch `sharex` is `ShareX/gpui-fast` at upstream `v0.1.23` (`ed8ed0b`, recorded by merge base `69fbd15`) plus the carried patches below, in `crates/gpui`, `crates/gpui_platform_linux`, `crates/gpui_platform_windows`, `crates/gpui_platform_macos`, and `sharex/accesskit_atspi_common`. Upstream `v0.1.23` renamed the platform crates from `gpui_linux` and `gpui_macos` to `gpui_platform_linux` and `gpui_platform_macos`.
 
 `sharex/gpui-fast-linux/Cargo.toml` is the manifest ShareX builds: package `gpui-fast-linux`, version `0.1.23+sharex.1` (build metadata, so GPUI Fast's `^0.1.23` still matches; raise N with each change), the published `0.1.23` dependencies (plus standalone dev-dependencies), and `[lib] path` pointing at `../../crates/gpui_platform_linux/src/gpui_platform_linux.rs`. `ShareX-Rust` pins it with `[patch.crates-io] gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "<sha>" }`. Build and test it on its own with `cargo test --manifest-path sharex/gpui-fast-linux/Cargo.toml --lib --locked`.
 
 `sharex/gpui-fast/Cargo.toml` is the same for GPUI Fast's core crate: package `gpui-fast`, version `0.1.23+sharex.1`, the published `0.1.23` manifest with `[lib] path` pointing at `../../crates/gpui/src/gpui.rs`, `build = "../../crates/gpui/build.rs"`, and a `src` symlink to `../../crates/gpui/src`. Build and test it with `cargo test --manifest-path sharex/gpui-fast/Cargo.toml --lib --features test-support --locked`.
+
+`sharex/gpui-fast-windows/Cargo.toml` packages GPUI Fast's Windows platform crate: package `gpui-fast-windows`, version `0.1.23+sharex.1`, the published `0.1.23` manifest with `[lib] path` pointing at `../../crates/gpui_platform_windows/src/gpui_platform_windows.rs`. Its build script is `sharex/gpui-fast-windows/build.rs`, the crate's own with the resources read from `../../crates/gpui_platform_windows/resources` (a symlink would be a plain file in a Windows checkout), so the application manifest is still embedded unless the host turns on `windows-manifest-provided-by-host`. Build it on Windows with `cargo build --manifest-path sharex/gpui-fast-windows/Cargo.toml --lib --locked`.
 
 `sharex/gpui-fast-macos/Cargo.toml` packages GPUI Fast's macOS platform crate: package `gpui-fast-macos`, version `0.1.23+sharex.1`, the published `0.1.23` manifest with `[lib] path` pointing at `../../crates/gpui_platform_macos/src/gpui_platform_macos.rs`. Because patches 19 and 20 (`PresentRetry` and `DrawOutcome`) are now upstream in published `gpui-fast 0.1.23` and `gpui-fast-apple 0.1.23`, `gpui-fast-macos` depends directly on `^0.1.23` without local `[patch.crates-io]` overrides. Build and test it on macOS with `cargo test --manifest-path sharex/gpui-fast-macos/Cargo.toml --lib --locked`.
 
@@ -91,6 +94,12 @@ Because upstream renamed `crates/gpui_linux` to `crates/gpui_platform_linux` and
 | Patch | What and why | Upstream |
 |---|---|---|
 | Suppress missing-font warning for GPUI Kit's sentinel font (`crates/gpui/src/text_system.rs` and `crates/gpui/src/fast/text.rs`, lines marked `ShareX patch (ShareX-Rust #1853)`) | `should_warn_missing_font` suppresses the `failed to load font` warning only for `"gpui-kit-font-that-is-not-installed"` (`SENTINEL_UNINSTALLED_FONT_FAMILY`), leaving warnings for all other missing fonts intact. Test: `sentinel_uninstalled_font_suppresses_warning_only_for_sentinel` | Not proposed: GPUI Kit sentinel-specific. ShareX-Rust #1853 |
+
+### Windows patch (`gpui-fast-windows`, `sharex/gpui-fast-windows`)
+
+| Patch | What and why | Upstream |
+|---|---|---|
+| Take a frame request from a window that cannot be presented (`begin_vsync_thread` in `crates/gpui_platform_windows/src/platform.rs`, lines marked `ShareX patch`) | Upstream GPUI's "Stop invalidating windows that cannot be presented" (#358), synced into `v0.1.23`, skips a hidden, minimized or cloaked window in the VSync loop before `take_request`, counting on the next vblank to pick it up. GPUI Fast's worker is on demand: it sleeps until a window's request goes from taken to pending (`FrameRequest::request`). The skipped request stayed pending, so no later `cx.notify()` or `Window::refresh` of that window woke the worker, and a window that was hidden when it first asked for a frame (one opened hidden and shown later) was never drawn again. The loop takes the request again for every window, as `v0.1.22` did, and records a frame signal only for a presentable one. Windows holds the invalidation of a hidden window until it is shown, and a minimized window draws nothing until it is restored | Not reported yet; drop it when GPUI Fast wakes the worker for a window that becomes presentable |
 
 ### macOS patches (`gpui-fast-macos`, `sharex/gpui-fast-macos`)
 
