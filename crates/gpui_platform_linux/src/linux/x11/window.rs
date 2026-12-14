@@ -63,6 +63,7 @@ x11rb::atom_manager! {
         WM_CHANGE_STATE,
         WM_TRANSIENT_FOR,
         _NET_WM_PID,
+        _NET_WM_USER_TIME, // ShareX patch: #1338
         _NET_WM_NAME,
         _NET_WM_ICON,
         _NET_WM_STATE,
@@ -290,6 +291,8 @@ pub(crate) struct X11WindowState {
     maximized_horizontal: bool,
     hidden: bool,
     active: bool,
+    /// `_NET_WM_USER_TIME` is still the 0 this window was created with, so `activate` has to delete it. // ShareX patch: #1338
+    user_time_zeroed: bool,
     /// Owned by the client's `WindowRef`, which combines the mapped state with
     /// `VisibilityNotify`; this is the last value it reported.
     visibility: WindowVisibility,
@@ -437,6 +440,27 @@ where
         .map_err(handle_connection_error)
         .and_then(|response| response.reply().map_err(|reply_error| anyhow!(reply_error)))
         .with_context(failure_context)
+}
+
+/// The `_NET_WM_USER_TIME` a new window starts with, or `None` to leave the property unset.
+///
+/// ShareX patch: #1338. GPUI never read `WindowOptions.focus` on X11, so a window opened with
+/// `focus: false` was mapped like any other and the window manager focused it. EWMH says a
+/// window whose `_NET_WM_USER_TIME` is 0 at map time should not take the focus. A pop-up is
+/// override-redirect, so the window manager never sees it and the property would do nothing.
+fn initial_user_time(focus: bool, kind: &WindowKind) -> Option<u32> {
+    (!focus && *kind != WindowKind::PopUp).then_some(0)
+}
+
+/// Whether `activate` has to delete `_NET_WM_USER_TIME` first; true once for a window that
+/// still has the 0 it was created with, false for every other window and every later call.
+///
+/// ShareX patch: #1338. `activate` sends `_NET_ACTIVE_WINDOW` with `CurrentTime`, and a window
+/// manager that takes the target's own user time for such a request (KWin does) would read the
+/// 0 as "never focus it" and refuse. With the property gone the request is judged like the one
+/// for any other window.
+fn take_user_time_zeroed(zeroed: &mut bool) -> bool {
+    std::mem::take(zeroed)
 }
 
 /// Sets or clears the ICCCM WM_HINTS urgency flag, preserving the other hints.
@@ -615,6 +639,20 @@ impl X11WindowState {
                     &[pid],
                 ),
             )?;
+
+            // ShareX patch: #1338 (WM_HINTS.input stays true, so a click still focuses the window).
+            if let Some(user_time) = initial_user_time(params.focus, &params.kind) {
+                check_reply(
+                    || "X11 ChangeProperty for _NET_WM_USER_TIME failed.",
+                    xcb.change_property32(
+                        xproto::PropMode::REPLACE,
+                        x_window,
+                        atoms._NET_WM_USER_TIME,
+                        xproto::AtomEnum::CARDINAL,
+                        &[user_time],
+                    ),
+                )?;
+            }
 
             let reply = get_reply(|| "X11 GetGeometry failed.", xcb.get_geometry(x_window))?;
             // ShareX patch: #1438 (not for an override-redirect window, which is placed exactly where it was asked).
@@ -887,6 +925,7 @@ impl X11WindowState {
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
+                user_time_zeroed: initial_user_time(params.focus, &params.kind).is_some(), // ShareX patch: #1338
                 // The window is not mapped until the client sees `MapNotify`.
                 visibility: WindowVisibility::Hidden,
                 hovered: false,
@@ -1591,6 +1630,16 @@ impl PlatformWindow for X11Window {
     }
 
     fn activate(&self) {
+        // ShareX patch: #1338 (only a window opened with focus false has the property to delete).
+        let delete_user_time = take_user_time_zeroed(&mut self.0.state.borrow_mut().user_time_zeroed);
+        if delete_user_time {
+            let user_time_atom = self.0.state.borrow().atoms._NET_WM_USER_TIME;
+            check_reply(
+                || "X11 DeleteProperty for _NET_WM_USER_TIME failed.",
+                self.0.xcb.delete_property(self.0.x_window, user_time_atom),
+            )
+            .log_err();
+        }
         let data = [1, xproto::Time::CURRENT_TIME.into(), 0, 0, 0];
         let message = xproto::ClientMessageEvent::new(
             32,
@@ -2173,5 +2222,37 @@ mod tests {
         assert_eq!(min_size_hint(min_size, 1.), (400, 300));
         assert_eq!(min_size_hint(min_size, 1.5), (600, 450));
         assert_eq!(min_size_hint(min_size, 2.), (800, 600));
+    }
+
+    #[test]
+    fn unfocused_windows_start_with_a_zero_user_time() {
+        // ShareX patch: #1338
+        for kind in [WindowKind::Normal, WindowKind::Floating, WindowKind::Dialog] {
+            assert_eq!(initial_user_time(false, &kind), Some(0), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn the_zeroed_user_time_is_deleted_once_and_only_when_it_was_set() {
+        // ShareX patch: #1338
+        let mut zeroed = true;
+        assert!(take_user_time_zeroed(&mut zeroed));
+        assert!(!take_user_time_zeroed(&mut zeroed));
+        let mut never_zeroed = false;
+        assert!(!take_user_time_zeroed(&mut never_zeroed));
+    }
+
+    #[test]
+    fn focused_windows_and_pop_ups_leave_the_user_time_unset() {
+        let kinds = [
+            WindowKind::Normal,
+            WindowKind::Floating,
+            WindowKind::Dialog,
+            WindowKind::PopUp,
+        ];
+        for kind in kinds {
+            assert_eq!(initial_user_time(true, &kind), None, "{kind:?}");
+        }
+        assert_eq!(initial_user_time(false, &WindowKind::PopUp), None);
     }
 }
