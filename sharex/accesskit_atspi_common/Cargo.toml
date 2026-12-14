@@ -1,0 +1,57 @@
+# ShareX build of `accesskit_atspi_common` 0.21.2, for `[patch.crates-io]` in ShareX-Rust.
+#
+# Copied from the published `accesskit_atspi_common` 0.21.2 crate (AccessKit tag `accesskit_atspi_common-v0.21.2`),
+# versioned `0.21.2+sharex.N` (build metadata, so `accesskit_unix` 0.24's requirement still matches), with the patches
+# listed in PATCHES.md at the repository root. It is its own workspace root so the repository's workspace does not claim it.
+[package]
+edition = "2024"
+rust-version = "1.87"
+name = "accesskit_atspi_common"
+version = "0.21.2+sharex.1"
+authors = ["The AccessKit contributors"]
+build = false
+autolib = false
+autobins = false
+autoexamples = false
+autotests = false
+autobenches = false
+description = "AccessKit UI accessibility infrastructure: core AT-SPI translation layer"
+readme = "README.md"
+keywords = [
+    "gui",
+    "ui",
+    "accessibility",
+]
+categories = ["gui"]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AccessKit/accesskit"
+
+[features]
+simplified-api = []
+
+[lib]
+name = "accesskit_atspi_common"
+path = "src/lib.rs"
+
+[dependencies.accesskit]
+version = "0.25.2"
+
+[dependencies.accesskit_consumer]
+version = "0.39.3"
+
+[dependencies.atspi-common]
+version = "0.13"
+default-features = false
+
+[dependencies.phf]
+version = "0.14.0"
+features = ["macros"]
+
+[dependencies.serde]
+version = "1.0"
+
+[dependencies.zvariant]
+version = "5.15"
+default-features = false
+
+[workspace]
