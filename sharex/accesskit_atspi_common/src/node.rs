@@ -2102,10 +2102,10 @@ mod sharex_tests {
     use super::NodeWrapper;
     use crate::{Adapter, AdapterCallback, AppContext, Event, WindowBounds};
     use accesskit::{
-        ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, Tree as TreeData, TreeId,
+        ActionHandler, ActionRequest, HasPopup, Node, NodeId, Role, TreeId, TreeInfo as TreeData,
         TreeUpdate,
     };
-    use accesskit_consumer::{NodeId as ConsumerNodeId, Tree};
+    use accesskit_consumer::{FullNodeId, Tree};
     use atspi_common::{InterfaceSet, State, StateSet};
     use std::sync::{Arc, Mutex};
 
@@ -2195,8 +2195,8 @@ mod sharex_tests {
     struct Recorder(Arc<Mutex<Vec<String>>>);
 
     impl AdapterCallback for Recorder {
-        fn register_interfaces(&self, _: &Adapter, _: ConsumerNodeId, _: InterfaceSet) {}
-        fn unregister_interfaces(&self, _: &Adapter, _: ConsumerNodeId, _: InterfaceSet) {}
+        fn register_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
+        fn unregister_interfaces(&self, _: &Adapter, _: FullNodeId, _: InterfaceSet) {}
         fn emit_event(&self, _: &Adapter, event: Event) {
             if let Event::Object { event, .. } = event {
                 self.0.lock().unwrap().push(format!("{event:?}"));
