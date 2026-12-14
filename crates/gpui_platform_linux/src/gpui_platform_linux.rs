@@ -3,3 +3,5 @@ mod fast;
 mod linux;
 
 pub use linux::{current_platform, linux_platform};
+#[cfg(any(feature = "wayland", feature = "x11"))]
+pub use linux::external_drop; // ShareX patch: #436
