@@ -502,6 +502,12 @@ features = [
     "Win32_System_WindowsProgramming",
 ]
 
+[dev-dependencies]
+gpui_scheduler = { version = "^0.1.23", features = ["test-support"], package = "gpui-fast-scheduler" }
+lyon_extra = "1.1.0"
+rand = { version = "0.9", default-features = true }
+static_assertions = "1.1"
+
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
