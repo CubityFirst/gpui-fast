@@ -1507,7 +1507,7 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-macos"
-version = "0.1.22+sharex.2"
+version = "0.1.22+sharex.3"
 dependencies = [
  "accesskit",
  "accesskit_macos",
