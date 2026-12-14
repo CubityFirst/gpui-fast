@@ -516,14 +516,14 @@ impl WindowsPlatform {
                             }
                             .log_err();
                         }
-                        if !presentable {
-                            // A hidden, minimized or cloaked window gets no
-                            // frames until it can be seen, as `WindowVisibility::Hidden`
-                            // promises, so don't latch a signal or invalidate it.
-                            // The first vsync that finds it presentable does both.
-                            hwnd.frame_signal.take();
-                            continue;
-                        }
+                        // ShareX patch: take the request whether or not the window can
+                        // be presented. This worker only wakes when a window's
+                        // request goes from taken to pending, so a request left
+                        // pending on a hidden, minimized or cloaked window kept
+                        // every later one from waking it, and the window was never
+                        // drawn again. Windows holds the invalidation of a hidden
+                        // window until it is shown, and a minimized window draws
+                        // nothing until it is restored.
                         if !crate::fast::frame_schedule::take_request(
                             hwnd.as_raw(),
                             &hwnd.fast_frame_request,
@@ -531,7 +531,13 @@ impl WindowsPlatform {
                             continue;
                         }
                         if let Some(signal_at) = signal_at {
-                            hwnd.frame_signal.record(signal_at, signal_source);
+                            if presentable {
+                                hwnd.frame_signal.record(signal_at, signal_source);
+                            } else {
+                                // It may not paint until it can be seen, so don't
+                                // latch a signal.
+                                hwnd.frame_signal.take();
+                            }
                         }
                         unsafe {
                             RedrawWindow(Some(hwnd.as_raw()), None, None, RDW_INVALIDATE)
