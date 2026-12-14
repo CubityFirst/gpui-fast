@@ -1,13 +1,13 @@
 # ShareX patches for GPUI Fast
 
 ShareX builds the `sharex` branch: `gpui-fast-linux` 0.1.22+sharex.8, `gpui-fast` 0.1.22+sharex.3, `gpui-fast-windows`
-0.1.22+sharex.2, `gpui-fast-apple` 0.1.22+sharex.1, `gpui-fast-macos` 0.1.22+sharex.2 and AccessKit's
+0.1.22+sharex.2, `gpui-fast-apple` 0.1.22+sharex.1, `gpui-fast-macos` 0.1.22+sharex.3 and AccessKit's
 `accesskit_atspi_common` 0.19.1+sharex.1. ShareX-Rust pins a commit of it with the `rev` of the six `[patch.crates-io]`
 entries in its `Cargo.toml`.
 
 ## At a glance
 
-Twenty-one patches on top of upstream `v0.1.22`, and two (15 and 16) on top of AccessKit's `accesskit_atspi_common` 0.19.1.
+Twenty-two patches on top of upstream `v0.1.22`, and two (15 and 16) on top of AccessKit's `accesskit_atspi_common` 0.19.1.
 
 | # | Where | What was wrong | ShareX-Rust issue | Commits | Upstream |
 |---|---|---|---|---|---|
@@ -32,6 +32,7 @@ Twenty-one patches on top of upstream `v0.1.22`, and two (15 and 16) on top of A
 | 19 | macOS | A window stayed blank when Metal had no drawable for the frame it drew | #1781 | [`dda4934`](https://github.com/ShareX/gpui-fast/commit/dda4934) | Not proposed yet |
 | 20 | All (core) | The core crate had no way to tell a platform that a frame it drew did not reach the screen | #1781 | [`dda4934`](https://github.com/ShareX/gpui-fast/commit/dda4934) | Platform independent and small; not proposed yet |
 | 21 | macOS | Popup and menu panels opened at the parent window's level instead of pop-up menu level (101), so floating windows covered them | #1908 | [`3d7fd65`](https://github.com/ShareX/gpui-fast/commit/3d7fd65) | Not proposed yet |
+| 22 | macOS | A stale mouse move could displace the native file drag target | ShareX-Rust #1921 | This patch | Not proposed yet |
 
 Not patches: [`3531ffa`](https://github.com/ShareX/gpui-fast/commit/3531ffa), [`94661e1`](https://github.com/ShareX/gpui-fast/commit/94661e1),
 [`3d8ac57`](https://github.com/ShareX/gpui-fast/commit/3d8ac57), [`5f6c4b8`](https://github.com/ShareX/gpui-fast/commit/5f6c4b8) and
@@ -149,6 +150,7 @@ The patch commits keep their original authors (Michael Burr wrote #436 and #1255
 |---|---|---|
 | Retry a frame Metal could not present (`DrawOutcome` in `crates/gpui_apple/src/metal_renderer.rs`, the retry in `crates/gpui_macos/src/window.rs` and `crates/gpui_macos/src/fast/composition.rs`; lines marked `ShareX patch (ShareX-Rust #1781)`) | macOS's Metal layer hands out no drawable while the window it draws into has no size yet, or while the window is not on screen. `MetalRenderer::draw` logged that as an error and returned, so the frame was neither shown nor drawn again, and the window stayed blank until something else drew it. The renderer now says what a draw did (`Presented`, `NoDrawable` or `Failed`), the nil-drawable case is logged at the debug level only, and a window that could not present its frame asks for it again with every frame request (`RequestFrameOptions::require_presentation`), up to ten times, until the frame reaches the screen. A resize or a change of scale starts the attempts over, the display link is woken while a presentation is owed, and `view_frames.did_present()` is called only for a frame that reached the screen. The state itself is the core crate's `PresentRetry` (see Core patch) | Not proposed yet: upstream's `MetalRenderer::draw` returns nothing, so a frame that could not be presented is lost. ShareX-Rust #1781 |
 | Keep popup panels at pop-up menu level (`popup_level` in `crates/gpui_macos/src/fast/anchored_popup.rs`, used in `anchored_popup.rs` and `crates/gpui_macos/src/fast/popup_host/mod.rs`; `NSPopUpWindowLevel` in `crates/gpui_macos/src/window.rs`; lines marked `ShareX patch (ShareX-Rust #1908)`) | `popup_host` and `anchored_popup` set each popup `NSPanel`'s window level to its parent's level (`0` for a normal window), overriding `NSPopUpWindowLevel` (`101`), so floating windows (layer 3) covered ShareX dropdowns and submenus. Both now set the panel's level to `max(parent_level, NSPopUpWindowLevel)` after `addChildWindow:ordered:Above` (and before attachment in `anchored_popup` when `show` is false), so AppKit does not reset the child panel back to the parent's level during attachment. Tests: `popup_level_keeps_menu_above_normal_and_floating_windows` and `popup_level_stays_at_higher_parent_level` | Not proposed yet: upstream sets popup child panels to `parent`'s level. ShareX-Rust #1908 |
+| Native file drags (`fast/file_drag.rs` and hooks in `window.rs`) | Cancel synthetic movement on entry before dispatch and skip replay while AppKit owns the drag. Tested by `native_drag_cancels_replay_even_after_exit`. | Not proposed yet. Both v0.1.23 and main still replay stale moves. ShareX-Rust #1921 |
 
 ## AT-SPI patches (`accesskit_atspi_common`, `sharex/accesskit_atspi_common`)
 
