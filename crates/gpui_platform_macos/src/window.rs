@@ -4250,7 +4250,7 @@ async fn synthetic_drag(
             break;
         };
         let mut lock = window_state.lock();
-        if lock.synthetic_drag_counter != drag_id {
+        if !crate::fast::file_drag::can_replay(lock.synthetic_drag_counter, drag_id, lock.external_files_dragged) {
             break;
         }
         // Native menu tracking can consume mouse-up, leaving stale drag events replaying.
@@ -4281,6 +4281,7 @@ fn send_file_drop_event(
     };
 
     let mut lock = window_state.lock();
+    crate::fast::file_drag::invalidate_on_entry(&mut lock.synthetic_drag_counter, external_files_dragged);
     if let Some(mut callback) = lock.event_callback.take() {
         drop(lock);
         callback(PlatformInput::FileDrop(file_drop_event));
