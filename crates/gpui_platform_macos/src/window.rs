@@ -93,7 +93,7 @@ const NSNormalWindowLevel: NSInteger = 0;
 #[allow(non_upper_case_globals)]
 const NSFloatingWindowLevel: NSInteger = 3;
 #[allow(non_upper_case_globals)]
-const NSPopUpWindowLevel: NSInteger = 101;
+pub(crate) const NSPopUpWindowLevel: NSInteger = 101;
 #[derive(PartialEq)]
 pub(crate) enum UserTabbingPreference {
     Never,
