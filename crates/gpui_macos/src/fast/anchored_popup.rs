@@ -50,8 +50,16 @@ use objc2::{
 use objc2_app_kit::{NSWindowOrderingMode, NSWindowStyleMask};
 use objc2_foundation::{NSInteger, NSPoint, NSRect, NSSize, NSString, NSUInteger};
 
-use crate::window::{MacWindow, MacWindowState, PANEL_CLASS, get_window_state, is_gpui_window};
+use crate::window::{
+    MacWindow, MacWindowState, NSPopUpWindowLevel, PANEL_CLASS, get_window_state, is_gpui_window,
+};
 use placement::{ScreenArea, place, popup_area};
+
+/// Window level for a popup panel: at least pop-up menu level (`101`), or the
+/// parent window's level when the parent sits higher.
+pub(crate) fn popup_level(parent_level: NSInteger) -> NSInteger {
+    parent_level.max(NSPopUpWindowLevel)
+}
 
 /// What [`prepare`] hands to [`attach`] while `MacWindow::open` runs.
 pub(crate) struct PopupRequest {
@@ -111,7 +119,8 @@ pub(crate) fn attach(window: MacWindow, request: Option<PopupRequest>) -> Result
         let _: () = msg_send![panel, setHidesOnDeactivate: Bool::NO];
         let _: () = msg_send![panel, setAcceptsMouseMovedEvents: Bool::YES];
         let parent_level: NSInteger = msg_send![parent, level];
-        let _: () = msg_send![panel, setLevel: parent_level];
+        // ShareX patch (ShareX-Rust #1908)
+        let _: () = msg_send![panel, setLevel: popup_level(parent_level)];
 
         let frame: NSRect = msg_send![panel, frame];
         let grab = options.grab;
@@ -134,6 +143,10 @@ pub(crate) fn attach(window: MacWindow, request: Option<PopupRequest>) -> Result
         if request.show {
             let _: () =
                 msg_send![parent, addChildWindow: panel, ordered: NSWindowOrderingMode::Above];
+            // ShareX patch (ShareX-Rust #1908): AppKit can adjust a child
+            // window's level to match its parent during attachment.
+            let parent_level: NSInteger = msg_send![parent, level];
+            let _: () = msg_send![panel, setLevel: popup_level(parent_level)];
             if grab {
                 let _: () = msg_send![panel, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
             } else {
@@ -585,4 +598,22 @@ pub(crate) fn to_cocoa(bounds: Bounds<Pixels>) -> NSRect {
     let width = f64::from(bounds.size.width.as_f32());
     let height = f64::from(bounds.size.height.as_f32());
     NSRect::new(NSPoint::new(x, -(top + height)), NSSize::new(width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::popup_level;
+    use crate::window::NSPopUpWindowLevel;
+
+    #[test]
+    fn popup_level_keeps_menu_above_normal_and_floating_windows() {
+        assert_eq!(popup_level(0), NSPopUpWindowLevel);
+        assert_eq!(popup_level(3), NSPopUpWindowLevel);
+        assert_eq!(popup_level(NSPopUpWindowLevel), NSPopUpWindowLevel);
+    }
+
+    #[test]
+    fn popup_level_stays_at_higher_parent_level() {
+        assert_eq!(popup_level(1000), 1000);
+    }
 }

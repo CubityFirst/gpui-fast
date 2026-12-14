@@ -11,7 +11,7 @@
 [package]
 edition = "2024"
 name = "gpui-fast-macos"
-version = "0.1.22+sharex.1"
+version = "0.1.22+sharex.2"
 authors = ["Longbridge"]
 build = false
 publish = false
